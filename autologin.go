@@ -1,0 +1,342 @@
+package main
+
+// 自动登录(可选功能):用保存的学号 + 密码,在 headless 浏览器里替用户
+// 走一遍北理工统一身份认证的登录页,省掉「会话失效 → 弹窗等人点」这一步。
+//
+// 为什么不复刻 CAS 协议(见 BIT101-Android-Login-Tech-Doc 那份文档):
+// 乐学的登录早已不是裸 CAS 表单 —— zy-eclass 现在 302 到
+// zy-identity.bit.edu.cn(Keycloak brokered CAS),再往上游才到 sso.bit.edu.cn;
+// 登录页是锐捷 IAM 的 Angular 应用,POST 前要在页面里做 AES 加密 + 拼
+// USTC 风控 payload(#riskSystemSwitch=USTC)。任何一项随学校升级变化,
+// 手写协议都会**静默**失败。让页面自己干这些活,我们只负责填两个输入框,
+// 只需依赖「登录页上有账号框和密码框」这个最稳定的前提。
+//
+// 安全边界:
+//   · 默认关闭;只有用户在设置页显式开启才保存学号,密码经 DPAPI 加密入库;
+//   · 遇到图形验证码 / 短信二次验证 / 页面结构不认识,立刻停下,把窗口交给用户;
+//   · 每次运行最多提交一次表单,避免密码错误时把账号刷成锁定。
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+)
+
+type autoLoginState int
+
+const (
+	// autoLoginOff 未启用或没有可用凭据,调用方应按「没有自动登录」处理
+	autoLoginOff autoLoginState = iota
+	// autoLoginOK 会话已建立(业务接口已就绪)
+	autoLoginOK
+	// autoLoginNeedUser 需要人工:验证码 / 页面不认识 / 迟迟没结果
+	autoLoginNeedUser
+	// autoLoginFailed 明确失败:账号密码被拒 / 导航失败
+	autoLoginFailed
+)
+
+func (s autoLoginState) String() string {
+	switch s {
+	case autoLoginOK:
+		return "成功"
+	case autoLoginNeedUser:
+		return "需要人工完成"
+	case autoLoginFailed:
+		return "失败"
+	}
+	return "未启用"
+}
+
+// message 给设置页的一句话说清下一步该干什么。
+func (s autoLoginState) message() string {
+	switch s {
+	case autoLoginOK:
+		return "自动登录成功,乐学会话已恢复"
+	case autoLoginNeedUser:
+		return "需要人工完成:学校要求验证码/二次验证,或页面没认出来。请打开「重新登录」补上,其余步骤不用管"
+	case autoLoginFailed:
+		return "自动登录没成:请检查学号密码(密码改了要重新填),或改用「重新登录」"
+	}
+	return "未启用自动登录"
+}
+
+const (
+	// autoLoginBudget 单次自动登录的总时间上限(含导航、填表、等跳转)。
+	// 登录页 → Keycloak broker → 乐学是三次跳转,机器慢时实测 6~10 秒。
+	autoLoginBudget = 25 * time.Second
+	// autoLoginPoll 轮询登录结果的间隔
+	autoLoginPoll = 1200 * time.Millisecond
+	// autoLoginSettle 提交表单后给页面留的处理时间,再开始判断结果
+	autoLoginSettle = 3 * time.Second
+)
+
+// loginProbeJS 判断当前页面处于哪个阶段,返回 JSON:
+//
+//	{state:"ready"}    业务接口已就绪(已登录)
+//	{state:"login"}    停在统一身份认证页,可以填表
+//	{state:"captcha"}  登录页要求图形验证码 —— 交给人工
+//	{state:"away"}     还在跳转 / 落在别的域
+//
+// 验证码与错误提示都只认**可见**元素:模板里存在一堆隐藏占位 div
+// (#captcha-url、#login-error-msg),直接按选择器判断会一直误判。
+const loginProbeJS = `async () => {
+  const vis = el => {
+    if (!el) return false;
+    if (el.offsetWidth || el.offsetHeight || el.getClientRects().length) return true;
+    const st = getComputedStyle(el);
+    return st.visibility !== 'hidden' && st.display !== 'none';
+  };
+  const text = el => (el ? (el.innerText || el.textContent || '').trim().slice(0, 160) : '');
+  const userBox = document.querySelector('#nameInput, input[name="username"], input[autocomplete="username"]');
+  const passBox = document.querySelector('input[type="password"], input[autocomplete="new-password"]');
+  if (vis(userBox) || vis(passBox)) {
+    const cap = [
+      'input[placeholder*="验证码"]', 'input[name*="captcha" i]',
+      '#captchaInput', '.captcha-input', '.captcha-img', 'img[src*="captcha" i]'
+    ].map(sel => document.querySelector(sel)).find(vis);
+    const err = ['#login-error-msg', '.login-error', '.ant-form-item-explain-error',
+                 '.ant-message-error', '#errorMsg']
+      .map(sel => document.querySelector(sel)).find(vis);
+    return JSON.stringify({state: cap ? 'captcha' : 'login', err: text(err), url: location.href.slice(0, 200)});
+  }
+  if (location.hostname.slice(-12) !== 'bit.edu.cn') return JSON.stringify({state: 'away'});
+  try {
+    const r = await fetch('/api/todos?no-intercept=true', {credentials: 'include'});
+    const ct = r.headers.get('content-type') || '';
+    if (!r.ok || ct.indexOf('json') < 0) return JSON.stringify({state: 'away'});
+    const j = await r.json();
+    if (Array.isArray(j.todo_list)) return JSON.stringify({state: 'ready'});
+  } catch (e) {}
+  return JSON.stringify({state: 'away'});
+}`
+
+// loginFillJS 把学号密码写进登录页并提交。
+//
+// Angular(nz-zorro)的输入框监听原生 input 事件,直接赋 .value 它收不到,
+// 必须走原型上的 value setter 再派发事件;提交按钮在校验通过前带 disabled,
+// 所以按钮点不动时退回到 form.requestSubmit(触发 ngSubmit,而不是绕过
+// 页面逻辑的 form.submit)。
+func loginFillJS(sid, password string) string {
+	sidJSON, _ := json.Marshal(sid)
+	pwdJSON, _ := json.Marshal(password)
+	return `async () => {
+  const SID = ` + string(sidJSON) + `;
+  const PWD = ` + string(pwdJSON) + `;
+  const vis = el => !!el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const type = (el, v) => {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && desc.set) desc.set.call(el, v); else el.value = v;
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+    el.dispatchEvent(new Event('change', {bubbles: true}));
+    el.dispatchEvent(new Event('blur', {bubbles: true}));
+  };
+  const u = document.querySelector('#nameInput, input[name="username"], input[autocomplete="username"]');
+  const p = document.querySelector('input[type="password"], input[autocomplete="new-password"]');
+  if (!vis(u) || !vis(p)) return JSON.stringify({ok: false, why: '找不到账号或密码输入框'});
+  type(u, SID);
+  type(p, PWD);
+  await new Promise(r => setTimeout(r, 500));
+  const btn = document.querySelector('#submitBtn, button[type="submit"], .login-button');
+  if (vis(btn) && !btn.disabled) { btn.click(); return JSON.stringify({ok: true, via: 'button'}); }
+  const form = u.closest('form');
+  if (form && form.requestSubmit) { form.requestSubmit(); return JSON.stringify({ok: true, via: 'form'}); }
+  if (btn) { btn.click(); return JSON.stringify({ok: true, via: 'button-forced'}); }
+  return JSON.stringify({ok: false, why: '找不到可用的登录按钮'});
+}`
+}
+
+// classifyLoginProbe 解析 loginProbeJS 的返回值,便于单测。
+// 返回 (状态, 页面上的错误提示);状态不认识时返回 ""。
+func classifyLoginProbe(raw string) (string, string) {
+	var res struct {
+		State string `json:"state"`
+		Err   string `json:"err"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(raw)), &res) != nil {
+		return "", ""
+	}
+	return res.State, strings.TrimSpace(res.Err)
+}
+
+// classifyLoginFill 解析 loginFillJS 的返回值。
+func classifyLoginFill(raw string) (ok bool, why string) {
+	var res struct {
+		OK  bool   `json:"ok"`
+		Why string `json:"why"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(raw)), &res) != nil {
+		return false, "页面没有返回填表结果"
+	}
+	return res.OK, strings.TrimSpace(res.Why)
+}
+
+// autoLoginCreds 读取可用的自动登录凭据。未启用 / 凭据不全 / 解密失败都返回 false。
+func autoLoginCreds() (sid, password string, ok bool) {
+	s := currentSettings()
+	if !s.AutoLogin {
+		return "", "", false
+	}
+	sid = strings.TrimSpace(s.SchoolSid)
+	if sid == "" || s.PasswordEnc == "" {
+		return "", "", false
+	}
+	pwd, err := unprotectSecret(s.PasswordEnc)
+	if err != nil || pwd == "" {
+		logger.Printf("[登录] 自动登录:读取保存的密码失败(%v)", err)
+		return "", "", false
+	}
+	return sid, pwd, true
+}
+
+// autoLoginLastErr 最近一次自动登录失败时页面给的提示(密码错误等),
+// 给设置页展示用;成功/切换时清空。
+var autoLoginLastErr struct {
+	mu   sync.Mutex
+	text string
+}
+
+func setAutoLoginError(text string) {
+	autoLoginLastErr.mu.Lock()
+	autoLoginLastErr.text = strings.TrimSpace(text)
+	autoLoginLastErr.mu.Unlock()
+}
+
+// autoLoginErrorText 最近一次失败原因(空 = 没有具体提示)。
+func autoLoginErrorText() string {
+	autoLoginLastErr.mu.Lock()
+	defer autoLoginLastErr.mu.Unlock()
+	return autoLoginLastErr.text
+}
+
+// autoLoginEclass 在当前浏览器会话里自动完成乐学的统一身份认证。
+//
+// 调用方持有 profileMu(同一 profile 只能有一个浏览器),本函数不自己起停浏览器;
+// 成功时浏览器已落在乐学域内且 /api/todos 可用,调用方可以直接接着抓取。
+func autoLoginEclass(s *browserSession) autoLoginState {
+	sid, password, ok := autoLoginCreds()
+	if !ok {
+		return autoLoginOff
+	}
+	setAutoLoginError("")
+	logger.Printf("[登录] 自动登录:用保存的账号完成统一身份认证…")
+
+	if err := s.navigate(eclassHome, 0); err != nil {
+		logger.Printf("[登录] 自动登录:打开乐学首页失败(%v)", err)
+		return autoLoginFailed
+	}
+
+	deadline := time.Now().Add(autoLoginBudget)
+	submitted := false
+	submittedAt := time.Time{}
+	var lastErr string
+
+	for time.Now().Before(deadline) {
+		raw, err := s.eval("(" + loginProbeJS + ")()")
+		if err != nil {
+			// 速度快时导航会换掉执行上下文,这一轮拿不到结果属于正常,继续等
+			time.Sleep(autoLoginPoll)
+			continue
+		}
+		state, errText := classifyLoginProbe(raw)
+		switch state {
+		case "ready":
+			logger.Printf("[登录] 自动登录:会话已建立")
+			return autoLoginOK
+
+		case "captcha":
+			logger.Printf("[登录] 自动登录:登录页要求图形验证码,转人工")
+			setAutoLoginError("学校要求图形验证码")
+			return autoLoginNeedUser
+
+		case "login":
+			// 页面已经把我们填的值拒了(密码错误等),不再重复提交
+			if submitted && errText != "" && errText != lastErr {
+				logger.Printf("[登录] 自动登录:登录页提示「%s」,转人工", errText)
+				setAutoLoginError(errText)
+				return autoLoginFailed
+			}
+			if submitted {
+				lastErr = errText
+				// 提交后仍在登录页:给足跳转时间,超时交给人工
+				time.Sleep(autoLoginPoll)
+				continue
+			}
+			out, ferr := s.eval("(" + loginFillJS(sid, password) + ")()")
+			if ferr != nil {
+				logger.Printf("[登录] 自动登录:填表失败(%v),转人工", ferr)
+				return autoLoginNeedUser
+			}
+			if fok, why := classifyLoginFill(out); !fok {
+				logger.Printf("[登录] 自动登录:%s,转人工", why)
+				return autoLoginNeedUser
+			}
+			submitted = true
+			submittedAt = time.Now()
+			logger.Printf("[登录] 自动登录:已提交登录表单,等待跳转")
+			time.Sleep(autoLoginSettle)
+
+		default: // "away":还在 Keycloak / CAS 之间跳转
+			if submitted && time.Since(submittedAt) > autoLoginBudget/2 {
+				// 提交已经很久还没落到乐学:不再耗时间,让可见窗口接手
+				logger.Printf("[登录] 自动登录:提交后迟迟没有回到乐学,转人工")
+				return autoLoginNeedUser
+			}
+			time.Sleep(autoLoginPoll)
+		}
+	}
+
+	if submitted {
+		logger.Printf("[登录] 自动登录:等待超时,转人工")
+		return autoLoginNeedUser
+	}
+	logger.Printf("[登录] 自动登录:没有识别到登录页,转人工")
+	return autoLoginNeedUser
+}
+
+// autoLoginTestBusy 设置页「立即测试」正在跑时为 true,避免和刷新/巡检抢浏览器。
+var autoLoginTestBusy atomic.Bool
+
+// runAutoLoginTest 手动验证一次自动登录(设置页按钮)。
+//
+// 会话已有效时不白跑一趟:先探一次乐学,已登录就直接报成功。
+func runAutoLoginTest() (autoLoginState, error) {
+	if !autoLoginTestBusy.CompareAndSwap(false, true) {
+		return autoLoginNeedUser, errors.New("已有一次自动登录测试在跑,请稍候")
+	}
+	defer autoLoginTestBusy.Store(false)
+
+	if _, _, ok := autoLoginCreds(); !ok {
+		if !currentSettings().AutoLogin {
+			return autoLoginOff, errors.New("自动登录还没开启")
+		}
+		return autoLoginOff, errors.New("学号或密码还没保存完整")
+	}
+	if !profileMu.TryLock() {
+		return autoLoginNeedUser, errors.New("正在抓取数据或登录中,等它结束再试")
+	}
+	defer profileMu.Unlock()
+
+	s, err := openBrowser(false)
+	if err != nil {
+		return autoLoginFailed, err
+	}
+	defer s.close()
+
+	if ok, _ := probeEclass(s); ok {
+		recordSource(sourceEclass, true, "")
+		setLoginRequired(false)
+		return autoLoginOK, nil
+	}
+	st := autoLoginEclass(s)
+	if st == autoLoginOK {
+		recordSource(sourceEclass, true, "")
+		setLoginRequired(false)
+	} else {
+		recordSource(sourceEclass, false, "自动登录未完成:"+st.String())
+	}
+	return st, nil
+}

@@ -16,6 +16,8 @@ yanhektddl-mon/
 ├─ report.go / types.go  # 数据模型、临期分组规则、Markdown/CSV 报告
 ├─ server.go / desktop.go# 本地 HTTP 服务(127.0.0.1:8765)、桌面模式、窗口开关
 ├─ tray.go / login.go    # 系统托盘、首次登录向导
+├─ autologin.go          # 可选自动登录:headless 里填统一身份认证表单(默认关,密码 DPAPI 加密)
+├─ secret_windows.go     # 凭据加密 DPAPI(CryptProtectData);secret_other.go 为非 Windows 占位
 ├─ loginstate.go         # 三路数据源登录态记录(login_status.json)+ 设置页「检查登录状态」
 ├─ platform_windows.go   # Win32 适配:控制台/DPI/单实例/窗口(纯 syscall,禁止引入 CGO)
 ├─ platform_other.go     # 非 Windows 占位

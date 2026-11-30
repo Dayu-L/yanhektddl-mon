@@ -99,7 +99,13 @@ func pingEclass() (ok, needLogin bool) {
 		logger.Printf("[保温] 导航失败(本轮跳过):%v", err)
 		return false, false
 	}
-	return probeEclass(s)
+	ok, needLogin = probeEclass(s)
+	// 乐学会话与 CAS 都失效:开了自动登录就自己重登一次,不必等到人工发现
+	if !ok && needLogin && autoLoginEclass(s) == autoLoginOK {
+		logger.Printf("[保温] 自动登录成功")
+		ok, needLogin = probeEclass(s)
+	}
+	return ok, needLogin
 }
 
 // probeEclass 轮询 /api/todos 判断乐学会话是否可用(导航由调用方负责)。

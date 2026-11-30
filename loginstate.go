@@ -226,8 +226,15 @@ func checkLoginSources() string {
 		recordSource(sourceEclass, true, "")
 		setLoginRequired(false)
 	} else if needLogin {
-		recordSource(sourceEclass, false, "会话已失效,需要重新登录")
-		setLoginRequired(true)
+		// 探查到会话失效:开了自动登录就先自己重登一次,能救回来就不必打扰用户
+		if autoLoginEclass(s) == autoLoginOK {
+			logger.Printf("[检查] 自动登录成功,乐学会话已恢复")
+			recordSource(sourceEclass, true, "")
+			setLoginRequired(false)
+		} else {
+			recordSource(sourceEclass, false, "会话已失效,需要重新登录")
+			setLoginRequired(true)
+		}
 	} else {
 		recordSource(sourceEclass, false, "探测失败(网络或接口异常)")
 	}

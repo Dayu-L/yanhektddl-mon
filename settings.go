@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 )
 
@@ -27,6 +28,52 @@ type Settings struct {
 	AutoCheck     bool   `json:"auto_check"`     // 是否启用每日自动检测(Windows 计划任务)
 	CheckTime     string `json:"check_time"`     // "HH:MM",24 小时制
 	CloseBehavior string `json:"close_behavior"` // tray / exit
+
+	// 自动登录(可选,默认关):用学号 + 密码在 headless 浏览器里填统一身份认证页。
+	// 密码不落明文:PasswordEnc 存 protectSecret(DPAPI) 加密后的 base64。
+	AutoLogin   bool   `json:"auto_login"`
+	SchoolSid   string `json:"school_sid,omitempty"`
+	PasswordEnc string `json:"password_enc,omitempty"`
+}
+
+// SettingsView 给前端的只读视图:不包含任何密文,只告知「有没有存密码」。
+type SettingsView struct {
+	AutoCheck     bool   `json:"auto_check"`
+	CheckTime     string `json:"check_time"`
+	CloseBehavior string `json:"close_behavior"`
+	AutoLogin     bool   `json:"auto_login"`
+	SchoolSid     string `json:"school_sid"`
+	HasPassword   bool   `json:"has_password"`
+}
+
+func (s Settings) view() SettingsView {
+	return SettingsView{
+		AutoCheck:     s.AutoCheck,
+		CheckTime:     s.CheckTime,
+		CloseBehavior: s.CloseBehavior,
+		AutoLogin:     s.AutoLogin,
+		SchoolSid:     s.SchoolSid,
+		HasPassword:   s.PasswordEnc != "",
+	}
+}
+
+// applyCredentials 把设置页提交的明文密码换成密文再入库。
+// 密码为空且没有勾选「清除」时沿用旧密文 —— 否则每次改检测时间都会把
+// 已保存的密码抹掉。
+func applyCredentials(old Settings, in Settings, plainPassword string, clear bool) (Settings, error) {
+	next := in
+	next.PasswordEnc = old.PasswordEnc
+	if clear {
+		next.PasswordEnc = ""
+	}
+	if strings.TrimSpace(plainPassword) != "" {
+		enc, err := protectSecret(plainPassword)
+		if err != nil {
+			return next, err
+		}
+		next.PasswordEnc = enc
+	}
+	return next, nil
 }
 
 var (
@@ -67,6 +114,15 @@ func normalizeSettings(s Settings) (Settings, error) {
 	case closeBehaviorTray, closeBehaviorExit:
 	default:
 		return s, errors.New("关闭窗口行为无效")
+	}
+	s.SchoolSid = strings.TrimSpace(s.SchoolSid)
+	if s.AutoLogin {
+		if s.SchoolSid == "" {
+			return s, errors.New("启用自动登录需要填写学号")
+		}
+		if s.PasswordEnc == "" {
+			return s, errors.New("启用自动登录需要填写密码")
+		}
 	}
 	return s, nil
 }

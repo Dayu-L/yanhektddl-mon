@@ -292,8 +292,16 @@ func pollProbe(s *browserSession, probeJS, reloadURL string, timeout time.Durati
 // waitLoginEclass 登录向导第 1 步(必须):弹统一身份认证页,等待 eclass 会话生效。
 // 会话由 zy-eclass 的持久 cookie(约 24 小时)与北理工 CAS 会话共同维持,
 // 失效后经此页重新认证一次即可,支持 i北理 扫码 / 通行密钥 / 短信验证码。
+//
+// 若用户在设置页开了「自动登录」,先用保存的账号密码把表单填好;
+// 成功就直接返回,需要验证码/认不出页面时才把窗口交给人工。
 func waitLoginEclass(s *browserSession, timeout time.Duration) bool {
 	_ = s.navigate(eclassHome, 0)
+	if autoLoginEclass(s) == autoLoginOK {
+		logger.Printf("[登录] 自动登录成功,无需人工登录")
+		recordSource(sourceEclass, true, "")
+		return true
+	}
 	s.bringToFront()
 	fmt.Println()
 	fmt.Println("============================================================")
@@ -605,29 +613,38 @@ func collectSnapshotMode(visible, forceLogin, forceDeep, autoLogin bool) (*Snaps
 		if !autoLogin {
 			return nil, errNotLoggedIn
 		}
-		if !visible {
-			s.close()
-			s = nil
-			// 留足时间让 Edge 释放 profile 锁;再加上 openBrowser 内部约 10 秒
-			// 退避重试,慢机器也能自愈。
-			time.Sleep(2 * time.Second)
-			s, err = openBrowser(true)
-			if err != nil {
-				return nil, err
-			}
+		// 先用保存的账号在同一 headless 会话里试一次自动登录;
+		// 成功就不用换可见窗口,后台刷新/巡检也能自愈。
+		if autoLoginEclass(s) == autoLoginOK {
+			logger.Printf("[登录] 自动登录成功,继续抓取")
+			recordSource(sourceEclass, true, "")
+			res, err = tryCollect(s, deep)
 		}
-		if !waitLoginEclass(s, loginWait) {
-			return nil, errors.New("等待统一身份认证超时,未获取到有效会话")
-		}
-		if !waitLoginAita(s, aitaLoginTO) {
-			fmt.Println(">> 已跳过延河课堂登录:课程关闭时间沿用上次快照")
-		}
-		if !ensureZhsLogin(s) {
-			fmt.Println(">> 已跳过智慧树:本次不抓取智慧课程")
-		}
-		res, err = tryCollect(s, deep)
 		if err == errNotLoggedIn {
-			return nil, errors.New("登录后仍未获取到有效会话,请检查账号")
+			if !visible {
+				s.close()
+				s = nil
+				// 留足时间让 Edge 释放 profile 锁;再加上 openBrowser 内部约 10 秒
+				// 退避重试,慢机器也能自愈。
+				time.Sleep(2 * time.Second)
+				s, err = openBrowser(true)
+				if err != nil {
+					return nil, err
+				}
+			}
+			if !waitLoginEclass(s, loginWait) {
+				return nil, errors.New("等待统一身份认证超时,未获取到有效会话")
+			}
+			if !waitLoginAita(s, aitaLoginTO) {
+				fmt.Println(">> 已跳过延河课堂登录:课程关闭时间沿用上次快照")
+			}
+			if !ensureZhsLogin(s) {
+				fmt.Println(">> 已跳过智慧树:本次不抓取智慧课程")
+			}
+			res, err = tryCollect(s, deep)
+			if err == errNotLoggedIn {
+				return nil, errors.New("登录后仍未获取到有效会话,请检查账号")
+			}
 		}
 	}
 	if err != nil {

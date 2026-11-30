@@ -114,6 +114,26 @@
     &:disabled { background: #f1f2f4; color: var(--faint); }
   }
 
+  /* 自动登录:学号 / 密码两块 + 测试按钮;关闭时整块变灰并禁用 */
+  .credRow {
+    display: grid; gap: 10px;
+    margin-block-start: 16px; padding: 14px;
+    background: #f7f8fa; border: 1px solid var(--border); border-radius: 8px;
+    transition: opacity .18s;
+    &.off { opacity: .45; }
+    & .field { display: grid; gap: 4px; }
+    & label { font-size: 13px; font-weight: 600; }
+    & .hint { margin: 0; }
+    & .btn { justify-self: start; }
+  }
+  .credRow input[type="text"],
+  .credRow input[type="password"] {
+    width: 100%; height: 34px; padding-inline: 10px;
+    background: #fff; border: 1px solid var(--control); border-radius: 7px;
+    font-size: 14px;
+    &:disabled { background: #f1f2f4; color: var(--faint); }
+  }
+
   /* 关闭行为:两个选项排一行 */
   .choices { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-block-start: 12px; }
   .choice {
@@ -193,6 +213,34 @@
   </section>
 
   <section>
+    <div class="row">
+      <div class="grow">
+        <div class="label">自动登录</div>
+        <div class="hint">会话失效时用保存的学号密码自动完成统一身份认证,不用再弹窗等你点。遇到图形验证码或二次验证会停下,把窗口交给你。</div>
+      </div>
+      <label class="switch" title="开启 / 关闭自动登录">
+        <input type="checkbox" id="autoLogin">
+        <span class="slider"></span>
+      </label>
+    </div>
+
+    <div class="credRow off" id="credRow">
+      <div class="field">
+        <label for="schoolSid">学号</label>
+        <input type="text" id="schoolSid" inputmode="numeric" autocomplete="off" spellcheck="false"
+               placeholder="例如 1120231337">
+      </div>
+      <div class="field">
+        <label for="schoolPwd">统一身份认证密码</label>
+        <input type="password" id="schoolPwd" autocomplete="new-password" placeholder="留空则沿用已保存的密码">
+        <div class="hint" id="pwdHint">密码用 Windows DPAPI 加密后保存在本机 settings.json,不上传;换机器需要重填。</div>
+      </div>
+      <button class="btn btn-ghost" id="testAutoLogin" type="button">立即测试</button>
+      <div class="hint" id="autoLoginMsg" role="status"></div>
+    </div>
+  </section>
+
+  <section>
     <div class="label">关闭窗口时</div>
 
     <div class="choices">
@@ -221,6 +269,13 @@ const timeEl = document.getElementById('checkTime');
 const timeRow = document.getElementById('timeRow');
 const saveBtn = document.getElementById('save');
 const statusEl = document.getElementById('status');
+const autoLoginEl = document.getElementById('autoLogin');
+const credRow = document.getElementById('credRow');
+const sidEl = document.getElementById('schoolSid');
+const pwdEl = document.getElementById('schoolPwd');
+const pwdHint = document.getElementById('pwdHint');
+const testAutoBtn = document.getElementById('testAutoLogin');
+const autoLoginMsg = document.getElementById('autoLoginMsg');
 
 function showStatus(text, cls) {
   statusEl.textContent = text;
@@ -417,6 +472,34 @@ function syncTimeState() {
 
 autoEl.addEventListener('change', syncTimeState);
 
+// ---------------------------------------------------------------- 自动登录
+// 默认关闭;关闭时整块置灰并禁用输入,避免让人误以为填了就会用。
+function syncCredState() {
+  const on = autoLoginEl.checked;
+  credRow.classList.toggle('off', !on);
+  sidEl.disabled = !on;
+  pwdEl.disabled = !on;
+  testAutoBtn.disabled = !on;
+}
+
+autoLoginEl.addEventListener('change', syncCredState);
+
+testAutoBtn.addEventListener('click', async () => {
+  autoLoginMsg.textContent = '正在用无头浏览器试登一次,最长约 30 秒…';
+  testAutoBtn.disabled = true;
+  try {
+    const res = await fetch('/api/autologin', { method: 'POST' });
+    const data = await res.json().catch(() => ({}));
+    const extra = data.detail ? '（学校返回：' + data.detail + '）' : '';
+    autoLoginMsg.textContent = data.ok
+      ? '✓ ' + (data.message || '自动登录成功')
+      : '✗ ' + (data.message || data.error || '自动登录没成') + extra;
+  } catch (e) {
+    autoLoginMsg.textContent = '✗ 无法连接本地服务,请关闭窗口后重新打开程序。';
+  }
+  testAutoBtn.disabled = !autoLoginEl.checked;
+});
+
 async function load() {
   try {
     const s = await fetch('/api/settings', { cache: 'no-store' }).then(r => r.json());
@@ -425,10 +508,17 @@ async function load() {
     const radio = document.querySelector('input[name="closeBehavior"][value="' +
       (s.close_behavior === 'exit' ? 'exit' : 'tray') + '"]');
     if (radio) radio.checked = true;
+    autoLoginEl.checked = !!s.auto_login;
+    sidEl.value = s.school_sid || '';
+    pwdEl.value = ''; // 密码永远不回显
+    pwdHint.textContent = s.has_password
+      ? '已保存密码(留空则沿用);要换密码直接填写。'
+      : '密码用 Windows DPAPI 加密后保存在本机 settings.json,不上传;换机器需要重填。';
   } catch (e) {
     showStatus('读取设置失败,请关闭窗口后重新打开程序。', 'err');
   }
   syncTimeState();
+  syncCredState();
 }
 
 // ---------------------------------------------------------------- 深度扫描
@@ -526,7 +616,10 @@ saveBtn.addEventListener('click', async () => {
   const body = {
     auto_check: autoEl.checked,
     check_time: timeEl.value || '09:00',
-    close_behavior: radio ? radio.value : 'tray'
+    close_behavior: radio ? radio.value : 'tray',
+    auto_login: autoLoginEl.checked,
+    school_sid: sidEl.value.trim(),
+    password: pwdEl.value
   };
   saveBtn.disabled = true;
   saveBtn.textContent = '正在保存…';
@@ -540,9 +633,13 @@ saveBtn.addEventListener('click', async () => {
     if (!res.ok) {
       showStatus('✗ ' + (data.error || '保存失败'), 'err');
     } else {
+      pwdEl.value = '';
+      if (data.has_password) {
+        pwdHint.textContent = '已保存密码(留空则沿用);要换密码直接填写。';
+      }
       showStatus('✓ 设置已保存' + (data.auto_check
         ? ',每天 ' + data.check_time + ' 自动检测'
-        : ',自动检测已关闭'), 'ok');
+        : ',自动检测已关闭') + (data.auto_login ? ',自动登录已开启' : ''), 'ok');
     }
   } catch (e) {
     showStatus('✗ 无法连接本地服务,请关闭窗口后重新打开程序。', 'err');

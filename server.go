@@ -272,20 +272,31 @@ func newMux(port int) http.Handler {
 	mux.HandleFunc("/api/settings", func(w http.ResponseWriter, r *http.Request) {
 		switch r.Method {
 		case http.MethodGet:
-			sendJSON(w, 200, currentSettings())
+			// 只回显视图:密码密文永远不出后端
+			sendJSON(w, 200, currentSettings().view())
 		case http.MethodPost:
-			var in Settings
+			// 明文密码只活在这一次请求里,加密后立即落盘为新密文
+			var in struct {
+				Settings
+				Password      string `json:"password"`
+				ClearPassword bool   `json:"clear_password"`
+			}
 			if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
 				sendJSON(w, 400, map[string]string{"error": "请求格式错误"})
 				return
 			}
-			if err := saveSettings(in); err != nil {
+			next, err := applyCredentials(currentSettings(), in.Settings, in.Password, in.ClearPassword)
+			if err != nil {
 				sendJSON(w, 400, map[string]string{"error": err.Error()})
 				return
 			}
-			logger.Printf("[设置] 已更新:自动检测=%v 时间=%s 关闭行为=%s",
-				in.AutoCheck, in.CheckTime, in.CloseBehavior)
-			sendJSON(w, 200, currentSettings())
+			if err := saveSettings(next); err != nil {
+				sendJSON(w, 400, map[string]string{"error": err.Error()})
+				return
+			}
+			logger.Printf("[设置] 已更新:自动检测=%v 时间=%s 关闭行为=%s 自动登录=%v",
+				next.AutoCheck, next.CheckTime, next.CloseBehavior, next.AutoLogin)
+			sendJSON(w, 200, next.view())
 		default:
 			sendText(w, 405, "method not allowed")
 		}
@@ -297,6 +308,25 @@ func newMux(port int) http.Handler {
 		}
 		go runLogin()
 		sendJSON(w, 200, map[string]bool{"ok": true})
+	})
+	// 手动验证一次自动登录(设置页「立即测试」)。同步执行,最长约 30 秒。
+	mux.HandleFunc("/api/autologin", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			sendText(w, 404, "not found")
+			return
+		}
+		st, err := runAutoLoginTest()
+		if err != nil {
+			sendJSON(w, 409, map[string]interface{}{
+				"ok": false, "state": st.String(), "error": err.Error(),
+			})
+			return
+		}
+		logger.Printf("[登录] 自动登录测试:%s", st.String())
+		sendJSON(w, 200, map[string]interface{}{
+			"ok": st == autoLoginOK, "state": st.String(),
+			"message": st.message(), "detail": autoLoginErrorText(),
+		})
 	})
 	mux.HandleFunc("/api/login-status", func(w http.ResponseWriter, r *http.Request) {
 		sendJSON(w, 200, loginSnapshot())
