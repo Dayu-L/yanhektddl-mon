@@ -227,7 +227,7 @@ func checkLoginSources() string {
 		setLoginRequired(false)
 	} else if needLogin {
 		// 探查到会话失效:开了自动登录就先自己重登一次,能救回来就不必打扰用户
-		if autoLoginEclass(s) == autoLoginOK {
+		if autoLoginEclass(s, false) == autoLoginOK {
 			logger.Printf("[检查] 自动登录成功,乐学会话已恢复")
 			recordSource(sourceEclass, true, "")
 			setLoginRequired(false)

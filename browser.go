@@ -297,7 +297,7 @@ func pollProbe(s *browserSession, probeJS, reloadURL string, timeout time.Durati
 // 成功就直接返回,需要验证码/认不出页面时才把窗口交给人工。
 func waitLoginEclass(s *browserSession, timeout time.Duration) bool {
 	_ = s.navigate(eclassHome, 0)
-	if autoLoginEclass(s) == autoLoginOK {
+	if autoLoginEclass(s, false) == autoLoginOK {
 		logger.Printf("[登录] 自动登录成功,无需人工登录")
 		recordSource(sourceEclass, true, "")
 		return true
@@ -615,7 +615,7 @@ func collectSnapshotMode(visible, forceLogin, forceDeep, autoLogin bool) (*Snaps
 		}
 		// 先用保存的账号在同一 headless 会话里试一次自动登录;
 		// 成功就不用换可见窗口,后台刷新/巡检也能自愈。
-		if autoLoginEclass(s) == autoLoginOK {
+		if autoLoginEclass(s, false) == autoLoginOK {
 			logger.Printf("[登录] 自动登录成功,继续抓取")
 			recordSource(sourceEclass, true, "")
 			res, err = tryCollect(s, deep)

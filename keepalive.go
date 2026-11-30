@@ -101,7 +101,7 @@ func pingEclass() (ok, needLogin bool) {
 	}
 	ok, needLogin = probeEclass(s)
 	// 乐学会话与 CAS 都失效:开了自动登录就自己重登一次,不必等到人工发现
-	if !ok && needLogin && autoLoginEclass(s) == autoLoginOK {
+	if !ok && needLogin && autoLoginEclass(s, false) == autoLoginOK {
 		logger.Printf("[保温] 自动登录成功")
 		ok, needLogin = probeEclass(s)
 	}

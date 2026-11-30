@@ -329,3 +329,20 @@ func waitLoginPageState(s *browserSession, timeout time.Duration) (state, errTex
 	}
 	return state, errText
 }
+
+// 自动登录失败后的冷却:避免同一次故障里连着提交两次密码(账号锁定风险)。
+func TestAutoLoginCooling(t *testing.T) {
+	clearAutoLoginCooling()
+	if left := autoLoginCoolingLeft(); left != 0 {
+		t.Fatalf("初始不应处于冷却: %v", left)
+	}
+	setAutoLoginCooling(60 * time.Millisecond)
+	if left := autoLoginCoolingLeft(); left <= 0 {
+		t.Fatalf("设置冷却后应大于 0: %v", left)
+	}
+	time.Sleep(90 * time.Millisecond)
+	if left := autoLoginCoolingLeft(); left != 0 {
+		t.Fatalf("冷却到期后应归零: %v", left)
+	}
+	clearAutoLoginCooling()
+}

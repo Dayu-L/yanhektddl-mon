@@ -212,11 +212,64 @@ func autoLoginErrorText() string {
 	return autoLoginLastErr.text
 }
 
+// autoLoginCooling 自动登录失败后的冷却:同一次故障里 waitLoginEclass 会紧接着
+// 再被调用一次(可见窗口接手那一步),若不拦一下就会在几秒内对同一账号
+// 连提两次密码 —— 账号密码错时纯属找锁定。冷却也顺便避免验证码场景白等 25 秒。
+var autoLoginCooling struct {
+	mu    sync.Mutex
+	until time.Time
+}
+
+func autoLoginCoolingLeft() time.Duration {
+	autoLoginCooling.mu.Lock()
+	defer autoLoginCooling.mu.Unlock()
+	if time.Now().After(autoLoginCooling.until) {
+		return 0
+	}
+	return autoLoginCooling.until.Sub(time.Now())
+}
+
+func setAutoLoginCooling(d time.Duration) {
+	autoLoginCooling.mu.Lock()
+	autoLoginCooling.until = time.Now().Add(d)
+	autoLoginCooling.mu.Unlock()
+}
+
+func clearAutoLoginCooling() {
+	autoLoginCooling.mu.Lock()
+	autoLoginCooling.until = time.Time{}
+	autoLoginCooling.mu.Unlock()
+}
+
 // autoLoginEclass 在当前浏览器会话里自动完成乐学的统一身份认证。
+//
+// force=true 用于设置页的「立即测试」(用户显式要求,不受冷却限制)。
+func autoLoginEclass(s *browserSession, force bool) autoLoginState {
+	if !force {
+		if left := autoLoginCoolingLeft(); left > 0 {
+			logger.Printf("[登录] 自动登录:上次刚试过,冷却中(还剩 %.0f 秒),跳过", left.Seconds())
+			return autoLoginOff
+		}
+	}
+	st := autoLoginRun(s)
+	switch st {
+	case autoLoginOK:
+		clearAutoLoginCooling()
+	case autoLoginFailed:
+		// 账号密码被拒:长时间冷却,避免用错误密码反复冲撞账号
+		setAutoLoginCooling(10 * time.Minute)
+	case autoLoginNeedUser:
+		// 验证码/页面不认识:短时间内没必要重试,但别耽误用户手工修好后再来
+		setAutoLoginCooling(2 * time.Minute)
+	}
+	return st
+}
+
+// autoLoginRun 一次真正的尝试(调用方负责冷却与并发控制)。
 //
 // 调用方持有 profileMu(同一 profile 只能有一个浏览器),本函数不自己起停浏览器;
 // 成功时浏览器已落在乐学域内且 /api/todos 可用,调用方可以直接接着抓取。
-func autoLoginEclass(s *browserSession) autoLoginState {
+func autoLoginRun(s *browserSession) autoLoginState {
 	sid, password, ok := autoLoginCreds()
 	if !ok {
 		return autoLoginOff
@@ -331,7 +384,7 @@ func runAutoLoginTest() (autoLoginState, error) {
 		setLoginRequired(false)
 		return autoLoginOK, nil
 	}
-	st := autoLoginEclass(s)
+	st := autoLoginEclass(s, true)
 	if st == autoLoginOK {
 		recordSource(sourceEclass, true, "")
 		setLoginRequired(false)
