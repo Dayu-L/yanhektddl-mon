@@ -323,10 +323,12 @@ func autoLoginRun(s *browserSession) autoLoginState {
 			out, ferr := s.eval("(" + loginFillJS(sid, password) + ")()")
 			if ferr != nil {
 				logger.Printf("[登录] 自动登录:填表失败(%v),转人工", ferr)
+				setAutoLoginError("登录页脚本执行失败")
 				return autoLoginNeedUser
 			}
 			if fok, why := classifyLoginFill(out); !fok {
 				logger.Printf("[登录] 自动登录:%s,转人工", why)
+				setAutoLoginError(why)
 				return autoLoginNeedUser
 			}
 			submitted = true
@@ -338,6 +340,7 @@ func autoLoginRun(s *browserSession) autoLoginState {
 			if submitted && time.Since(submittedAt) > autoLoginBudget/2 {
 				// 提交已经很久还没落到乐学:不再耗时间,让可见窗口接手
 				logger.Printf("[登录] 自动登录:提交后迟迟没有回到乐学,转人工")
+				setAutoLoginError("提交后没有回到乐学")
 				return autoLoginNeedUser
 			}
 			time.Sleep(autoLoginPoll)
@@ -346,10 +349,22 @@ func autoLoginRun(s *browserSession) autoLoginState {
 
 	if submitted {
 		logger.Printf("[登录] 自动登录:等待超时,转人工")
+		setAutoLoginError("等待登录结果超时")
 		return autoLoginNeedUser
 	}
 	logger.Printf("[登录] 自动登录:没有识别到登录页,转人工")
+	setAutoLoginError("页面不是登录页也没有会话")
 	return autoLoginNeedUser
+}
+
+// ensureEclassSession 打开乐学首页并探测会话。
+// probeEclass 只负责 fetch、不负责导航,所以这里把两步绑在一起,避免调用方漏掉导航。
+func ensureEclassSession(s *browserSession) bool {
+	if err := s.navigate(eclassHome, 0); err != nil {
+		return false
+	}
+	ok, _ := probeEclass(s)
+	return ok
 }
 
 // autoLoginTestBusy 设置页「立即测试」正在跑时为 true,避免和刷新/巡检抢浏览器。
@@ -381,14 +396,11 @@ func runAutoLoginTest() (autoLoginState, error) {
 	}
 	defer s.close()
 
-	// 先导航到乐学首页再探测:probeEclass 只负责 fetch,不做导航
-	// (上次漏了这一步,探测空页白等了整整一个轮询窗口)
-	if err := s.navigate(eclassHome, 0); err == nil {
-		if ok, _ := probeEclass(s); ok {
-			recordSource(sourceEclass, true, "")
-			setLoginRequired(false)
-			return autoLoginOK, nil
-		}
+	// 会话还有效就别白填一次表
+	if ensureEclassSession(s) {
+		recordSource(sourceEclass, true, "")
+		setLoginRequired(false)
+		return autoLoginOK, nil
 	}
 	st := autoLoginEclass(s, true)
 	if st == autoLoginOK {
