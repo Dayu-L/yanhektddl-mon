@@ -346,3 +346,23 @@ func TestAutoLoginCooling(t *testing.T) {
 	}
 	clearAutoLoginCooling()
 }
+
+// 探测 JS 的域名判断曾经写成 hostname.slice(-12) !== 'bit.edu.cn',
+// 而 ".bit.edu.cn" 只有 11 个字符 —— 结果 zy-eclass 永远被判成外域,
+// 页面明明已登录却一直返回 away,自动登录永远等不到「登录页」。
+// 这里把这类「固定长度截断」钉死,避免再写回去。
+func TestLoginProbeHostCheck(t *testing.T) {
+	if strings.Contains(loginProbeJS, "slice(-12)") || strings.Contains(loginProbeJS, "slice(-11)") {
+		t.Error("探测 JS 不应按固定长度截断域名,请用后缀/正则判断")
+	}
+	if !strings.Contains(loginProbeJS, ".test(location.hostname)") {
+		t.Error("探测 JS 应显式判断 location.hostname 后缀")
+	}
+	if got := len(".bit.edu.cn"); got != 11 {
+		t.Fatalf("后缀长度变了(%d),检查探测逻辑", got)
+	}
+	// 顺带确认站点常量仍是 https + 主域,防止改成外域
+	if !strings.HasPrefix(eclassHome, "https://") || !strings.Contains(eclassHome, ".bit.edu.cn") {
+		t.Errorf("eclassHome 异常:%s", eclassHome)
+	}
+}

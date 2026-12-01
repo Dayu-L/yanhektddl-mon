@@ -102,7 +102,9 @@ const loginProbeJS = `async () => {
       .map(sel => document.querySelector(sel)).find(vis);
     return JSON.stringify({state: cap ? 'captcha' : 'login', err: text(err), url: location.href.slice(0, 200)});
   }
-  if (location.hostname.slice(-12) !== 'bit.edu.cn') return JSON.stringify({state: 'away'});
+  // 注意别用固定长度截断:".bit.edu.cn" 是 11 个字符,截 12 位会把
+  // zy-eclass 判成外域,探测永远返回 away(实测踩过)。
+  if (!/(^|\.)bit\.edu\.cn$/.test(location.hostname)) return JSON.stringify({state: 'away'});
   try {
     const r = await fetch('/api/todos?no-intercept=true', {credentials: 'include'});
     const ct = r.headers.get('content-type') || '';
@@ -379,10 +381,14 @@ func runAutoLoginTest() (autoLoginState, error) {
 	}
 	defer s.close()
 
-	if ok, _ := probeEclass(s); ok {
-		recordSource(sourceEclass, true, "")
-		setLoginRequired(false)
-		return autoLoginOK, nil
+	// 先导航到乐学首页再探测:probeEclass 只负责 fetch,不做导航
+	// (上次漏了这一步,探测空页白等了整整一个轮询窗口)
+	if err := s.navigate(eclassHome, 0); err == nil {
+		if ok, _ := probeEclass(s); ok {
+			recordSource(sourceEclass, true, "")
+			setLoginRequired(false)
+			return autoLoginOK, nil
+		}
 	}
 	st := autoLoginEclass(s, true)
 	if st == autoLoginOK {
