@@ -243,7 +243,22 @@ func checkLoginSources() string {
 	if probeAita(s) {
 		recordSource(sourceAita, true, "")
 	} else {
-		recordSource(sourceAita, false, "未登录或会话已失效,课程关闭时间沿用上次快照")
+		// 会话失效:开了自动登录就把账号密码填好(图形验证码仍要人点),
+		// 至少不用重新敲账号密码
+		ok, prefilled, why := autoLoginAita(s)
+		switch {
+		case ok:
+			logger.Printf("[检查] 延河课堂已自动登录")
+			recordSource(sourceAita, true, "")
+		case prefilled:
+			recordSource(sourceAita, false, "账号密码已填好在登录页,补图形验证码即可")
+		default:
+			msg := "未登录或会话已失效,课程关闭时间沿用上次快照"
+			if why != "" {
+				msg = "未登录(" + why + "),课程关闭时间沿用上次快照"
+			}
+			recordSource(sourceAita, false, msg)
+		}
 	}
 
 	// ---- 智慧树(可选)----

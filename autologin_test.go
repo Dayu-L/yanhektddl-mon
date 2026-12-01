@@ -366,3 +366,29 @@ func TestLoginProbeHostCheck(t *testing.T) {
 		t.Errorf("eclassHome 异常:%s", eclassHome)
 	}
 }
+
+// 延河课堂登录表单探测:JS 侧的 vis() 返回的是宽度数字,
+// 必须用 !! 转成 JSON 布尔,否则 Go 侧 unmarshal 成 bool 会失败,
+// 表单永远判为"没出来"。
+func TestAitaFormProbe(t *testing.T) {
+	if strings.Contains(aitaFormProbeJS, "form: vis(") || strings.Contains(aitaFormProbeJS, "captcha: vis(") {
+		t.Error("探测 JS 的 vis() 要用 !! 包一层,输出必须是布尔值")
+	}
+	if form, captcha := parseAitaFormProbe(`{"form":true,"captcha":true}`); !form || !captcha {
+		t.Error("布尔返回值应解析正确")
+	}
+	if form, _ := parseAitaFormProbe(`{"form":330,"captcha":230}`); form {
+		t.Error("数字返回值不应被当成 true(这正是曾经踩过的坑)")
+	}
+	if form, _ := parseAitaFormProbe(`{"form":false}`); form {
+		t.Error("false 应解析为 false")
+	}
+	if form, _ := parseAitaFormProbe("not json"); form {
+		t.Error("非 JSON 应视为表单未就绪")
+	}
+	// 填表脚本必须把账号密码当 JSON 字面量嵌进去
+	js := aitaLoginFillJS(`11"20`, `pa\ss`)
+	if !strings.Contains(js, `"11\"20"`) {
+		t.Errorf("账号没有正确转义:\n%s", js[:200])
+	}
+}

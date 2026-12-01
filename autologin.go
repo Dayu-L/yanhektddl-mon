@@ -411,3 +411,148 @@ func runAutoLoginTest() (autoLoginState, error) {
 	}
 	return st, nil
 }
+
+// ---------------------------------------------------------------------------
+// 延河课堂(aita.yanhekt.cn)登录
+//
+// 和乐学不同,延河课堂没有统一身份认证入口:它自己的 yjlogin 页面要求
+// 「用户名/学号 + 密码 + 图形验证码」三件套。图形码没法自动识别,所以这里的
+// 目标是「把能自动的都自动掉」——账号密码填好、焦点落在验证码框,用户只剩敲
+// 四个字符;万一页面没要求验证码,就直接点登录走完整自动。
+// ---------------------------------------------------------------------------
+
+// aitaFormProbeJS 判断延河课堂登录表单是否已经渲染出来。
+// yjlogin 是前端渲染的页面,导航回来时可能只有一个空壳,必须等到输入框出现
+// 再填,否则会误判成「没找到登录框」。
+const aitaFormProbeJS = `(() => {
+  const vis = el => !!el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const acc = document.querySelector('input[name="account"], input[placeholder*="学号"], input[placeholder*="用户名"]');
+  const pwd = document.querySelector('input[name="password"], input[type="password"]');
+  const code = document.querySelector('input[name="code"], input[placeholder*="验证码"]');
+  // 注意 !!vis(...):vis 返回的是 offsetWidth 之类的数字,直接塞进 JSON
+  // 会让 Go 侧按 bool 解析失败(实测踩过)。
+  return JSON.stringify({form: !!vis(acc) && !!vis(pwd), captcha: !!vis(code)});
+})()`
+
+// aitaLoginFillJS 把学号密码写进延河课堂登录表单,并把焦点放到验证码框。
+// 页面没有验证码框时直接点「登录」(少数情况下平台不要求)。
+func aitaLoginFillJS(account, password string) string {
+	accJSON, _ := json.Marshal(account)
+	pwdJSON, _ := json.Marshal(password)
+	return `async () => {
+  const ACC = ` + string(accJSON) + `;
+  const PWD = ` + string(pwdJSON) + `;
+  const vis = el => !!el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length);
+  const type = (el, v) => {
+    const proto = el.tagName === 'TEXTAREA' ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype;
+    const desc = Object.getOwnPropertyDescriptor(proto, 'value');
+    if (desc && desc.set) desc.set.call(el, v); else el.value = v;
+    el.dispatchEvent(new Event('input', {bubbles: true}));
+    el.dispatchEvent(new Event('change', {bubbles: true}));
+    el.dispatchEvent(new Event('blur', {bubbles: true}));
+  };
+  const acc = document.querySelector('input[name="account"], input[placeholder*="学号"], input[placeholder*="用户名"]');
+  const pwd = document.querySelector('input[name="password"], input[type="password"]');
+  if (!vis(acc) || !vis(pwd)) return JSON.stringify({ok: false, why: '没找到延河课堂的账号/密码框'});
+  if (acc.value !== ACC) type(acc, ACC);
+  if (pwd.value !== PWD) type(pwd, PWD);
+  await new Promise(r => setTimeout(r, 350));
+  const code = document.querySelector('input[name="code"], input[placeholder*="验证码"]');
+  if (vis(code)) { code.focus(); return JSON.stringify({ok: true, prefill: true}); }
+  const btn = [...document.querySelectorAll('button')].find(b =>
+    vis(b) && /^登录$/.test((b.innerText || '').replace(/\s+/g, '')));
+  if (btn) { btn.click(); return JSON.stringify({ok: true, submitted: true}); }
+  return JSON.stringify({ok: true, prefill: true});
+}`
+}
+
+// aitaLoggedIn 在当前页面(必须是 aita 域)判断会话是否可用,不做导航。
+func aitaLoggedIn(s *browserSession) bool {
+	out, err := s.eval("(" + jsCheckLogin + ")()")
+	if err != nil {
+		return false
+	}
+	var res struct {
+		OK bool `json:"ok"`
+	}
+	return json.Unmarshal([]byte(out), &res) == nil && res.OK
+}
+
+// autoLoginAita 把延河课堂登录做到「人工只剩验证码」的程度。
+//
+//	ok        会话已就绪(本来就在线,或页面没要验证码、已经自动登录成功)
+//	prefilled 账号密码已填好,只差图形验证码
+//	why       给人看的一句话(为空表示没启用自动登录,保持原有流程)
+func autoLoginAita(s *browserSession) (ok, prefilled bool, why string) {
+	sid, password, have := autoLoginCreds()
+	if !have {
+		return false, false, ""
+	}
+	if err := s.navigate(portalURL, 0); err != nil {
+		return false, false, "打不开延河课堂"
+	}
+	if aitaLoggedIn(s) {
+		return true, false, "延河课堂会话仍有效"
+	}
+	// 等前端把登录表单渲染出来(实测冷启动 5~10 秒)
+	if !waitAitaLoginForm(s, 20*time.Second) {
+		return false, false, "延河课堂登录页没有出现账号密码框"
+	}
+	out, err := s.eval("(" + aitaLoginFillJS(sid, password) + ")()")
+	if err != nil {
+		return false, false, "延河课堂登录页脚本执行失败"
+	}
+	var res struct {
+		OK        bool   `json:"ok"`
+		Prefill   bool   `json:"prefill"`
+		Submitted bool   `json:"submitted"`
+		Why       string `json:"why"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(out)), &res) != nil || !res.OK {
+		if res.Why == "" {
+			res.Why = "没认出延河课堂的登录表单"
+		}
+		return false, false, res.Why
+	}
+	if !res.Submitted {
+		logger.Printf("[登录] 延河课堂:账号密码已填好,只差图形验证码")
+		return false, true, "账号密码已填好,只需输入图形验证码"
+	}
+	// 没有验证码,点了登录:等会话生效(最多 15 秒)
+	for i := 0; i < 10; i++ {
+		time.Sleep(autoLoginPoll)
+		if aitaLoggedIn(s) {
+			logger.Printf("[登录] 延河课堂:已自动登录")
+			return true, false, "延河课堂已自动登录"
+		}
+	}
+	return false, false, "延河课堂登录没有成功(账号密码是否正确?)"
+}
+
+// parseAitaFormProbe 解析 aitaFormProbeJS 的返回值。
+// 字段必须是 JSON 布尔值:vis() 返回的是宽度数字,JS 侧没用 !! 包一层时
+// 这里会解析失败、表单一直判为"没出来"(实测踩过)。
+func parseAitaFormProbe(raw string) (form, captcha bool) {
+	var res struct {
+		Form    bool `json:"form"`
+		Captcha bool `json:"captcha"`
+	}
+	if json.Unmarshal([]byte(strings.TrimSpace(raw)), &res) != nil {
+		return false, false
+	}
+	return res.Form, res.Captcha
+}
+
+// waitAitaLoginForm 轮询等待延河课堂登录表单渲染完成。
+func waitAitaLoginForm(s *browserSession, timeout time.Duration) bool {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if out, err := s.eval(aitaFormProbeJS); err == nil {
+			if form, _ := parseAitaFormProbe(out); form {
+				return true
+			}
+		}
+		time.Sleep(time.Second)
+	}
+	return false
+}

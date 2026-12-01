@@ -198,6 +198,8 @@ func tryOpenBrowser(visible, ws bool, timeout time.Duration) (*browserSession, e
 	// 不响应 CDP”,没有超时的话登录页会一直转圈。
 	done := make(chan error, 1)
 	go func() { done <- chromedp.Do(tab) }()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
 	case err := <-done:
 		if err != nil {
@@ -206,7 +208,7 @@ func tryOpenBrowser(visible, ws bool, timeout time.Duration) (*browserSession, e
 			return nil, fmt.Errorf("启动 %s 失败(%s,配置目录 %s):%w",
 				filepath.Base(bin), transport, profileDir, err)
 		}
-	case <-time.After(timeout):
+	case <-timer.C:
 		cancelTab()
 		cancelAlloc()
 		return nil, fmt.Errorf("启动 %s 超时(%s 内未响应,%s,配置目录 %s)",
@@ -314,14 +316,28 @@ func waitLoginEclass(s *browserSession, timeout time.Duration) bool {
 }
 
 // waitLoginAita 登录向导第 2 步(可选):登录延河课堂以更新课程关闭时间。
+// 开了自动登录时,账号密码会被自动填好(图形验证码仍是人工),
 // 不输入可直接等待超时,程序会沿用上次快照的课程数据。
 func waitLoginAita(s *browserSession, timeout time.Duration) bool {
-	_ = s.navigate(portalURL, 0)
+	ok, prefilled, why := autoLoginAita(s)
+	if ok {
+		logger.Printf("[登录] 延河课堂:%s", why)
+		recordSource(sourceAita, true, "")
+		return true
+	}
+	if !prefilled {
+		// 没启用自动登录(或登录页没认出来):保持原行为,先把页面打开
+		_ = s.navigate(portalURL, 0)
+	}
 	s.bringToFront()
 	fmt.Println()
 	fmt.Println("------------------------------------------------------------")
 	fmt.Println(">>> 可选:登录延河课堂,更新课程关闭时间 <<<")
-	fmt.Println("    账号 + 密码 + 图形验证码;不输入则沿用上次数据,")
+	if prefilled {
+		fmt.Println("    " + why + ",点「登录」即可")
+	} else {
+		fmt.Println("    账号 + 密码 + 图形验证码;不输入则沿用上次数据,")
+	}
 	fmt.Printf("    %d 秒后自动继续\n", int(timeout.Seconds()))
 	fmt.Println("------------------------------------------------------------")
 	fmt.Println()
@@ -410,14 +426,8 @@ func probeAita(s *browserSession) bool {
 		return false
 	}
 	for attempt := 0; attempt < 3; attempt++ {
-		out, err := s.eval("(" + jsCheckLogin + ")()")
-		if err == nil {
-			var res struct {
-				OK bool `json:"ok"`
-			}
-			if json.Unmarshal([]byte(out), &res) == nil {
-				return res.OK
-			}
+		if aitaLoggedIn(s) {
+			return true
 		}
 		time.Sleep(700 * time.Millisecond)
 	}
