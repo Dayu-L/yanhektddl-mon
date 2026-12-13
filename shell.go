@@ -34,9 +34,46 @@ const (
 	appTitle = "延河课堂 DDL"
 )
 
+// 窗口角色:由「窗口当前显示哪一页」决定,而不是由谁创建。
+//
+// 页面之间是窗口内普通导航(<a href>、location.href),窗口会换页;
+// 如果按"创建意图"记账,换页后指针就会指向错误的页面(设置窗口换页成速查后,
+// 点托盘「设置…」前置出来的还是速查页),而且没有任何机制阻止同类页面出现两个
+// 窗口(托盘开设置窗口后点「← 返回」就会多一个速查窗口)。见 docs/window-dedupe-fix.md。
+type winRole int
+
 const (
-	winKindDashboard = "dashboard"
-	winKindSettings  = "settings"
+	roleNone      winRole = iota
+	roleDashboard         // 速查页 "/"
+	roleSettings          // 设置页 "/settings"
+)
+
+// String 用作日志里的窗口叫法与托盘文案。
+func (r winRole) String() string {
+	switch r {
+	case roleDashboard:
+		return "速查"
+	case roleSettings:
+		return "设置"
+	}
+	return "未知"
+}
+
+// stateKey 是窗口状态(位置/大小)的键,与角色一一对应。
+func (r winRole) stateKey() string {
+	if r == roleSettings {
+		return "settings"
+	}
+	return "dashboard"
+}
+
+// 站内跳转的处理方式(见 navDecision)。
+type navAction int
+
+const (
+	navAllow          navAction = iota // 放行,让本窗口换页
+	navFocusOther                      // 拦下,前置另一个同类窗口
+	navDismissCurrent                  // 拦下,关掉本窗口并前置另一个同类窗口
 )
 
 var (
@@ -56,7 +93,7 @@ var (
 
 // desktopMode 双击 exe 的默认模式:mygo 窗口 + 系统托盘。
 // openOnStart 决定先开哪个窗口:速查页(默认)或设置页(--settings)。
-func desktopMode(openOnStart string) {
+func desktopMode(openOnStart winRole) {
 	if err := runShell(openOnStart); err != nil {
 		logger.Printf(">> 桌面模式无法启动:%v", err)
 		msgBox(err.Error(), appTitle)
@@ -64,7 +101,7 @@ func desktopMode(openOnStart string) {
 }
 
 // runShell 启动桌面外壳并阻塞到退出。
-func runShell(openOnStart string) error {
+func runShell(openOnStart winRole) error {
 	// WebView2 是 Windows 上承载页面的运行时。缺了它 mygo 建窗口会失败,
 	// 与其让用户看到崩溃,不如提前给一句能照做的提示。
 	// 注意:CLI 路径(--fetch/--notify/…)根本不进这里,定时巡检不受影响。
@@ -113,7 +150,7 @@ func runShell(openOnStart string) error {
 		startTray()
 		// 首次运行还没有数据 -> 页面自动落到 /login 登录向导页,
 		// 由用户点[开始登录]再进入可见浏览器流程(不自动弹窗,避免吓到新手)
-		if openOnStart == winKindSettings {
+		if openOnStart == roleSettings {
 			openSettingsWindow()
 		} else {
 			openWindow()
@@ -130,17 +167,9 @@ func runShell(openOnStart string) error {
 
 // openWindow 显示速查窗口:已打开则(从托盘恢复并)切到前台,没打开才新建。
 func openWindow() {
-	if w := existingWindow(winKindDashboard); w != nil {
+	if w := windowFor(roleDashboard); w != nil {
 		focusWindow(w)
 		logger.Printf(">> 速查窗口已存在,已切换到前台")
-		return
-	}
-	winMu.Lock()
-	// 双击 / 托盘连点可能并发进来,再确认一次
-	if dashboardWin != nil && !dashboardWin.IsDestroyed() {
-		w := dashboardWin
-		winMu.Unlock()
-		focusWindow(w)
 		return
 	}
 	width, height := defaultWindowSize(1180, 880) // 不小到挤,也不大到出屏
@@ -151,31 +180,26 @@ func openWindow() {
 		Height:          height,
 		MinWidth:        760, // 速查页三栏布局的下限,再窄就挤了
 		MinHeight:       560,
-		StateKey:        winKindDashboard, // 记住用户调过的位置与大小
+		StateKey:        roleDashboard.stateKey(), // 记住用户调过的位置与大小
 		BackgroundColor: shellBgColor,
 	})
-	dashboardWin = w
-	winMu.Unlock()
-	fitOnScreen(w)
 	// 站内链接(设置/登录)留在窗口里,站外链接交给系统浏览器:
 	// 否则点一条任务就再也回不到速查页(旧版靠 Edge --app 的标签页行为兜着)。
 	keepAppNavigation(w)
-	watchWindow(w, winKindDashboard, "速查")
+	watchWindow(w, roleDashboard)
+	adoptRole(w, roleDashboard) // 并发兜底:真撞上了就收掉多余的那个
+	if w.IsDestroyed() {
+		return
+	}
+	fitOnScreen(w)
 	logger.Printf(">> 已打开速查窗口")
 }
 
 // openSettingsWindow 打开设置页(独立窗口);已打开则前置。
 func openSettingsWindow() {
-	if w := existingWindow(winKindSettings); w != nil {
+	if w := windowFor(roleSettings); w != nil {
 		focusWindow(w)
 		logger.Printf(">> 设置窗口已存在,已切换到前台")
-		return
-	}
-	winMu.Lock()
-	if settingsWin != nil && !settingsWin.IsDestroyed() {
-		w := settingsWin
-		winMu.Unlock()
-		focusWindow(w)
 		return
 	}
 	width, height := defaultWindowSize(760, 660)
@@ -186,22 +210,25 @@ func openSettingsWindow() {
 		Height:          height,
 		MinWidth:        640,
 		MinHeight:       520,
-		StateKey:        winKindSettings,
+		StateKey:        roleSettings.stateKey(),
 		BackgroundColor: shellBgColor,
 	})
-	settingsWin = w
-	winMu.Unlock()
-	fitOnScreen(w)
 	keepAppNavigation(w)
-	watchWindow(w, winKindSettings, "设置")
+	watchWindow(w, roleSettings)
+	adoptRole(w, roleSettings)
+	if w.IsDestroyed() {
+		return
+	}
+	fitOnScreen(w)
 	logger.Printf(">> 已打开设置窗口")
 }
 
-// keepAppNavigation 让窗口只停在应用自己的页面上。
+// keepAppNavigation 让窗口只停在应用自己的页面上,并保证同类页面只有一个窗口。
 //
-// target="_blank" / window.open(任务链接)默认就会交给系统浏览器;
-// 这里额外拦住“当前窗口直接跳去外站”的情况(例如页面里有 <a href> 没写
-// target),用系统浏览器打开,并把窗口留在原页面。
+// 两条规则:
+//   - 站外链接(任务页面)交给系统浏览器,窗口留在原页面;
+//   - 站内跳转按 navDecision 处理:设置页点「返回」= 关掉本窗口回到已有速查窗口,
+//     速查页点「设置」= 前置已有设置窗口;没有冲突时放行,窗口换页并换角色。
 func keepAppNavigation(w *mygo.Window) {
 	page := w.Page()
 	if page == nil {
@@ -220,7 +247,34 @@ func keepAppNavigation(w *mygo.Window) {
 			url := e.URL
 			go func() { _ = mygo.Shell.OpenExternal(url) }()
 			logger.Printf(">> 外站链接已交给系统浏览器:%s", url)
+			return
 		}
+		cur := roleOfURL(page.URL())
+		target := roleOfURL(e.URL)
+		other := windowForOther(target, w)
+		switch navDecision(cur, target, other != nil) {
+		case navDismissCurrent:
+			// 「← 返回」:关掉设置窗口,把已有速查窗口前置。
+			// Destroy 不触发 OnClose(所以不会被"收进托盘"拦下),而此刻另一个
+			// 窗口还在,OnClosed 不会把它当成"最后一个窗口关闭"而退出。
+			e.PreventDefault()
+			go func() {
+				logger.Printf(">> 设置页返回:关闭设置窗口并前置速查窗口")
+				dismissWindow(w)
+				focusWindow(other)
+			}()
+		case navFocusOther:
+			e.PreventDefault()
+			go func() {
+				logger.Printf(">> 另一个窗口已在显示%s页,改为前置它", target)
+				focusWindow(other)
+			}()
+		}
+	})
+	// 导航完成后再按 URL 校正角色:覆盖"登录成功后页面自己跳回 /"这类
+	// 没法提前拦截的换页,并把重复窗口收掉。
+	page.OnDidNavigate(func(url string) {
+		adoptRole(w, roleOfURL(url))
 	})
 }
 
@@ -297,18 +351,189 @@ func defaultWindowSize(width, height int) (int, int) {
 	return width, height
 }
 
-// existingWindow 取某类窗口;已销毁的视为不存在。
-func existingWindow(kind string) *mygo.Window {
+// ---------------- 窗口角色表 ----------------
+
+// roleOfURL 判定 URL 属于哪一类页面。
+//
+// 只认应用自己的两页:设置页 = /settings;"/" 才是速查页。
+// /login 是速查窗口里的临时状态(登录向导),不参与去重 —— 否则点「重新登录」
+// 会被当成换页,把正在用的窗口关掉。
+func roleOfURL(raw string) winRole {
+	path, ok := appPath(raw)
+	if !ok {
+		return roleNone
+	}
+	switch path {
+	case "/settings":
+		return roleSettings
+	case "/":
+		return roleDashboard
+	}
+	return roleNone
+}
+
+// appPath 从应用自己的 URL 里取路径;非本站地址返回 ok=false。
+//
+// 兼容自定义协议原样(mygo://localhost/settings)与 Windows 上 WebView2
+// 呈现的形式(http://mygo.localhost/settings)。
+func appPath(raw string) (string, bool) {
+	if raw == "" {
+		return "", false
+	}
+	lower := strings.ToLower(raw)
+	var rest string
+	switch {
+	case strings.HasPrefix(lower, "mygo://"):
+		rest = raw[len("mygo://"):]
+		if i := strings.IndexByte(rest, '/'); i >= 0 {
+			rest = rest[i:]
+		} else {
+			return "/", true
+		}
+	case strings.HasPrefix(lower, "http://mygo.localhost"):
+		rest = raw[len("http://mygo.localhost"):]
+		if rest == "" {
+			return "/", true
+		}
+		if rest[0] != '/' {
+			return "", false // 例如 http://mygo.localhost.evil/
+		}
+	default:
+		return "", false
+	}
+	if i := strings.IndexAny(rest, "?#"); i >= 0 {
+		rest = rest[:i]
+	}
+	if rest == "" {
+		rest = "/"
+	}
+	for len(rest) > 1 && strings.HasSuffix(rest, "/") {
+		rest = rest[:len(rest)-1]
+	}
+	return rest, true
+}
+
+// navDecision 决定站内跳转怎么处理(纯函数,便于单测)。
+//
+//	cur    当前窗口显示的页面角色
+//	target 目标页面角色
+//	other  该类页面是否已经开在另一个窗口里
+func navDecision(cur, target winRole, other bool) navAction {
+	if target == roleNone || !other || cur == target {
+		return navAllow
+	}
+	switch cur {
+	case roleNone:
+		// 当前是临时页(登录向导 /login、刚建好的 about:blank):放行,
+		// 让这个窗口变成目标页,重复窗口由 adoptRole 收掉 —— 此时保留
+		// "用户正在看的这个"比把他眼前的窗口关掉更好。
+		return navAllow
+	case roleSettings:
+		// 设置页点「返回」:回到已有的速查窗口,本窗口关掉
+		return navDismissCurrent
+	default:
+		// 速查页点「设置」:把已有的设置窗口前置,速查窗口不动
+		return navFocusOther
+	}
+}
+
+// windowFor 取某角色当前持有的窗口;已销毁的顺手清理。
+func windowFor(role winRole) *mygo.Window {
 	winMu.Lock()
 	defer winMu.Unlock()
+	return liveLocked(role)
+}
+
+// liveLocked 同 windowFor,但调用方已持锁。
+func liveLocked(role winRole) *mygo.Window {
 	w := dashboardWin
-	if kind == winKindSettings {
+	if role == roleSettings {
 		w = settingsWin
 	}
-	if w == nil || w.IsDestroyed() {
+	if w == nil {
+		return nil
+	}
+	if w.IsDestroyed() {
+		if role == roleSettings {
+			settingsWin = nil
+		} else {
+			dashboardWin = nil
+		}
 		return nil
 	}
 	return w
+}
+
+// windowForOther 取某角色的窗口,但排除 self(当前这个窗口)。
+func windowForOther(role winRole, self *mygo.Window) *mygo.Window {
+	if role == roleNone {
+		return nil
+	}
+	if w := windowFor(role); w != nil && w != self {
+		return w
+	}
+	return nil
+}
+
+// setRoleLocked 给窗口登记角色;一个窗口只能占一个角色,换页时把旧角色摘掉。
+func setRoleLocked(role winRole, w *mygo.Window) {
+	if role != roleSettings && settingsWin == w {
+		settingsWin = nil
+	}
+	if role != roleDashboard && dashboardWin == w {
+		dashboardWin = nil
+	}
+	if role == roleSettings {
+		settingsWin = w
+	} else {
+		dashboardWin = w
+	}
+}
+
+// clearWindow 窗口关闭时按对象清空角色(窗口可能已经换过页,不能按创建类型清)。
+func clearWindow(w *mygo.Window) {
+	winMu.Lock()
+	defer winMu.Unlock()
+	if dashboardWin == w {
+		dashboardWin = nil
+	}
+	if settingsWin == w {
+		settingsWin = nil
+	}
+}
+
+// adoptRole 让「角色 = 当前页面」这条不变量成立:导航完成后调用。
+//
+// 若另一个窗口已经占着同一角色(例如设置窗口里登录成功后页面自己跳回了 /),
+// 保留刚导航完的这个窗口、收掉旧的:用户正在看的那个窗口继续活着,
+// 比"保留先到的、把眼前的窗口关掉"更不容易吓到人。
+func adoptRole(w *mygo.Window, role winRole) {
+	if role == roleNone {
+		return
+	}
+	winMu.Lock()
+	old := liveLocked(role)
+	if old == w {
+		old = nil
+	}
+	setRoleLocked(role, w) // 先占位:销毁 old 时不会误判成"最后一个窗口"
+	winMu.Unlock()
+	if old != nil {
+		logger.Printf(">> 另一个窗口也在显示%s页,收掉旧的", role)
+		dismissWindow(old)
+		focusWindow(w)
+	}
+}
+
+// dismissWindow 程序自己关掉一个窗口(角色切换/去重时用)。
+//
+// 用 Destroy 而不是 Close:Close 会走 OnClose,而"留在托盘"模式下 OnClose
+// 会把关闭拦成 Hide,窗口关不掉、角色表也清不干净。
+func dismissWindow(w *mygo.Window) {
+	if w == nil || w.IsDestroyed() {
+		return
+	}
+	w.Destroy()
 }
 
 // focusWindow 把窗口从最小化/托盘恢复并切到前台。
@@ -327,7 +552,7 @@ func focusWindow(w *mygo.Window) {
 //   - 关闭即退出:放行关闭,最后一个窗口消失后退出(见 OnClosed)。
 //
 // 托盘创建失败(trayBroken)时一律按“关闭即退出”处理,避免留下隐形进程。
-func watchWindow(w *mygo.Window, kind, label string) {
+func watchWindow(w *mygo.Window, role winRole) {
 	w.OnClose(func(e *mygo.CloseEvent) {
 		if quitting.Load() {
 			return // 程序正在退出:放行
@@ -335,20 +560,12 @@ func watchWindow(w *mygo.Window, kind, label string) {
 		if currentSettings().CloseBehavior == closeBehaviorTray && !trayBroken.Load() {
 			e.PreventDefault()
 			w.Hide()
-			logger.Printf(">> %s窗口已最小化到托盘", label)
+			logger.Printf(">> %s窗口已最小化到托盘", role)
 		}
 	})
 	w.OnClosed(func() {
-		winMu.Lock()
-		if kind == winKindSettings {
-			if settingsWin == w {
-				settingsWin = nil
-			}
-		} else if dashboardWin == w {
-			dashboardWin = nil
-		}
-		winMu.Unlock()
-		logger.Printf(">> %s窗口已关闭", label)
+		clearWindow(w)
+		logger.Printf(">> %s窗口已关闭", role)
 
 		if quitting.Load() || hasLiveWindows() {
 			return

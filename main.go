@@ -145,9 +145,9 @@ func main() {
 	// ---- 桌面模式(双击 exe) ----
 	freeConsole()
 	initFileLog()
-	openOnStart := winKindDashboard
+	openOnStart := roleDashboard
 	if *settingsFlag {
-		openOnStart = winKindSettings
+		openOnStart = roleSettings
 	}
 	desktopMode(openOnStart)
 }

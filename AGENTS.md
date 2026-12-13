@@ -65,7 +65,14 @@ Get-Content server.log -Tail 20         # 服务是否存活/窗口与托盘日�
   不要再引入 SSE 长连接计数或 Watchdog(WebView2 还会缓冲长连接响应)。
 - `--quit` / 二次启动都走 mygo 的单实例通道(`RequestSingleInstanceLock` +
   `OnSecondInstance`),没有 `/api/quit`、`/api/open` 这类端口接口。
-- 外站链接由 `keepAppNavigation` 交给系统浏览器;窗口只停在本程序自己的页面上。日志里出现 "[智慧树] 未登录或会话失效" 说明该数据源没登记:`--fetch --visible` 或登录向导会依次给乐学(必需)→延河(可选)→智慧树(可选)三次登录机会,已登录的会自动跳过提示;不登录只是少一个数据源。
+- 外站链接由 `keepAppNavigation` 交给系统浏览器;窗口只停在本程序自己的页面上。
+- **窗口角色 = 当前页面**(`roleOfURL`),不是"谁创建的":页面之间是窗口内
+  普通导航,任何按创建意图记账的写法都会漂移。新增窗口入口一律走
+  `openWindow` / `openSettingsWindow`(内部按角色查,已存在则前置),
+  同类页面只能有一个窗口;`/login` 是临时页,不参与去重。
+- 程序自己关窗口用 `dismissWindow`(`Destroy`),不要用 `Close`:后者会走
+  `OnClose`,在"留在托盘"模式下会被拦成 `Hide`,窗口关不掉、角色表也清不干净。
+  细节与实机验证见 `docs/window-dedupe-fix.md`。日志里出现 "[智慧树] 未登录或会话失效" 说明该数据源没登记:`--fetch --visible` 或登录向导会依次给乐学(必需)→延河(可选)→智慧树(可选)三次登录机会,已登录的会自动跳过提示;不登录只是少一个数据源。
 
 ## Git 操作规范
 
