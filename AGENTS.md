@@ -102,15 +102,17 @@ git status --short   # 逐条确认,重点排查不该入库的文件
 # 0) 用 PowerShell 7(pwsh)执行,不要用 Windows PowerShell 5.1:
 #    build-installer.ps1 是无 BOM 的 UTF-8,5.1 按 ANSI 读取,会在中文字符串处
 #    报「字符串缺少终止符 / 缺少结束的 }」而编译失败(不是脚本坏了)。
-# 1) 构建(安装包 + 便携版两个资产)
+# 1) 构建:一条脚本同时产出两个资产
+#      dist\yanhektddl-setup-<ver>.exe        安装包(Inno)
+#      dist\yanhektddl-<ver>-portable.zip     便携版(exe + 便携 bat + 使用说明,deflate 最高级)
+#    不再单独发布原始 exe:三个下载入口只会让用户更犹豫,zip 比原始 exe 小 59%。
 pwsh -NoProfile -ExecutionPolicy Bypass -File installer/build-installer.ps1 -Version 0.4.1
-copy-item build\yanhektddl.exe dist\yanhektddl-0.4.1.exe
 
 # 2) 写发布说明(临时 md,用完删除),面向用户可读:
-#    下载对照表(安装包推荐/便携版)、本版亮点、环境要求
+#    下载对照表(安装包推荐/便携 zip)、本版亮点、环境要求
 
 # 3) 创建 release(gh 会自动在 main 上建同名标签)
-gh release create v0.4.1 dist\yanhektddl-setup-0.4.1.exe dist\yanhektddl-0.4.1.exe `
+gh release create v0.4.1 dist\yanhektddl-setup-0.4.1.exe dist\yanhektddl-0.4.1-portable.zip `
   -R Dayu-L/yanhektddl-mon --target main `
   --title "v0.4.1 —— <一句话标题>" --notes-file 临时.md
 

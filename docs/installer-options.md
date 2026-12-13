@@ -199,7 +199,8 @@
 ### 7.3 建议
 
 1. **要压缩就选 zip**,命名 `yanhektddl-<ver>-portable.zip`,里面放
-   `yanhektddl.exe` + `启动.bat`(纯无后台启动说明)+ `使用说明.txt`(指向 README)。
+   `yanhektddl.exe` + 便携 bat + `使用说明.txt`(指向 README)。
+   已落地:`build-installer.ps1` 的第 5 步用 .NET `SmallestSize` 打包,构建时一并产出。
 2. 资产表维持两个:安装包(推荐)+ 便携 zip。**不要再单列原始 exe**,
    否则同一程序三个下载入口,用户只会更犹豫;真要给脚本/更新器用,
    用安装包或 zip 都够。
