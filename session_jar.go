@@ -16,6 +16,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -342,8 +343,7 @@ func captureCookiesFromBrowser(s *browserSession) error {
 // 登录探测说已登录(纯 HTTP 用罐),抓取却是 401(页面用浏览器),
 // 用户会被莫名其妙地反复要求登录。
 //
-// 只写不删:罐里过期的条目跳过。调用方应先 capture 再 seed,
-// 浏览器自己更新过的值才不会被罐里的旧值盖住。
+// 只写不删:罐里过期的条目跳过。谁更新由 syncBrowserCookies 判断(见那里的注释)。
 func seedBrowserCookies(s *browserSession, suffix string) error {
 	suffix = strings.ToLower(strings.TrimPrefix(suffix, "."))
 	nj := sessionCookies()
@@ -386,6 +386,98 @@ func seedBrowserCookies(s *browserSession, suffix string) error {
 	}
 	logger.Printf("[会话] 已把 %d 个 %s cookie 灌回浏览器", len(params), suffix)
 	return nil
+}
+
+// syncBrowserCookies 让浏览器与会话罐里的某个域对齐,选「更新的那份」当准。
+//
+// 为什么不能无脑用浏览器覆盖罐:智慧树的会话 cookie(CASTGC/CASLOGC/jt-cas)由登录时
+// 服务端下发,但 Chromium 是延迟落盘的。登录流程结束后浏览器会被 kill 掉(下一次
+// 刷新要清锁),新 cookie 可能还没来得及写进 profile —— 于是下一个浏览器恢复出来的
+// 是**上一份**会话,一旦用它覆盖罐里刚拿到的有效副本,会话就永久变死。
+// 线上症状:登录成功 5 秒后刷新就报「未登录」,之后每次刷新都在报,再也恢复不了。
+//
+// 判断依据用 jt-cas 这条 JWT 的 iat(签发时间):浏览器那份更新才采信浏览器,
+// 否则把罐里的灌回浏览器。两边都读不到 iat 时按「罐优先」(它是上一个成功会话)。
+func syncBrowserCookies(s *browserSession, suffix string) {
+	fromBrowser, err := browserCookies(s, suffix)
+	if err != nil {
+		logger.Printf("[会话] 读取浏览器 %s cookie 失败:%v", suffix, err)
+		if serr := seedBrowserCookies(s, suffix); serr != nil {
+			logger.Printf("[会话] 恢复浏览器 %s cookie 失败:%v", suffix, serr)
+		}
+		return
+	}
+	if cookieIssuedAt(fromBrowser) > cookieIssuedAt(jarCookies(suffix)) {
+		logger.Printf("[会话] 浏览器里的 %s 会话更新,收进会话罐", suffix)
+		if cerr := captureCookiesFromBrowser(s); cerr != nil {
+			logger.Printf("[会话] 保存浏览器 %s cookie 失败:%v", suffix, cerr)
+		}
+		return
+	}
+	if serr := seedBrowserCookies(s, suffix); serr != nil {
+		logger.Printf("[会话] 恢复浏览器 %s cookie 失败:%v", suffix, serr)
+	}
+}
+
+// browserCookies 只读地取浏览器里某个域下的 cookie。
+func browserCookies(s *browserSession, suffix string) ([]storedCookie, error) {
+	nctx, cancel := context.WithTimeout(s.tab, actionTO)
+	defer cancel()
+	res, err := chromedp.Call(nctx, storage.GetCookies, storage.GetCookiesParams{})
+	if err != nil {
+		return nil, err
+	}
+	suffix = strings.ToLower(strings.TrimPrefix(suffix, "."))
+	out := make([]storedCookie, 0, len(res.Cookies))
+	for _, c := range res.Cookies {
+		d := strings.ToLower(strings.TrimPrefix(c.Domain, "."))
+		if d != suffix && !strings.HasSuffix(d, "."+suffix) {
+			continue
+		}
+		out = append(out, storedCookie{Name: c.Name, Value: c.Value, Domain: c.Domain, Path: c.Path})
+	}
+	return out, nil
+}
+
+// jarCookies 会话罐里某个域下的条目(不区分是否过期,比较新旧用)。
+func jarCookies(suffix string) []storedCookie {
+	suffix = strings.ToLower(strings.TrimPrefix(suffix, "."))
+	nj := sessionCookies()
+	nj.mu.Lock()
+	defer nj.mu.Unlock()
+	out := make([]storedCookie, 0, len(nj.cookies))
+	for _, c := range nj.cookies {
+		d := strings.ToLower(strings.TrimPrefix(c.Domain, "."))
+		if d == suffix || strings.HasSuffix(d, "."+suffix) {
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// cookieIssuedAt 从 jt-cas 这条 JWT 里读 iat(签发时间),用来判断两份 cookie 谁更新。
+// 只读 payload、不验签 —— 这里只比时间先后,不把声明当可信来源;读不到就返回 0。
+func cookieIssuedAt(list []storedCookie) int64 {
+	for _, c := range list {
+		if c.Name != "jt-cas" {
+			continue
+		}
+		parts := strings.Split(c.Value, ".")
+		if len(parts) < 2 {
+			continue
+		}
+		raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+		if err != nil {
+			continue
+		}
+		var payload struct {
+			Iat int64 `json:"iat"`
+		}
+		if json.Unmarshal(raw, &payload) == nil && payload.Iat > 0 {
+			return payload.Iat
+		}
+	}
+	return 0
 }
 
 // newSessionClient 造一个带 cookie 罐的 HTTP 客户端。

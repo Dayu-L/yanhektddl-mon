@@ -557,6 +557,13 @@ func waitLoginZhihuishu(s *browserSession, timeout time.Duration) bool {
 		if cerr := captureCookiesFromBrowser(s); cerr != nil {
 			logger.Printf("[智慧树] 保存浏览器会话失败:%v", cerr)
 		}
+		// 再带上明确过期时间写回浏览器:Chromium 对会话 cookie 是延迟落盘的,
+		// 而这个浏览器马上会被下一次刷新 kill 掉 —— 不写回去,profile 里留下的
+		// 就是上一份旧会话,下一个浏览器恢复出来反而把罐里的新会话盖掉
+		// (线上症状:登录成功 5 秒后刷新就报未登录,之后再也恢复不了)。
+		if serr := seedBrowserCookies(s, "zhihuishu.com"); serr != nil {
+			logger.Printf("[智慧树] 回写浏览器会话失败:%v", serr)
+		}
 	}
 	return ok
 }
@@ -807,6 +814,9 @@ func saveCollected(res *collectResult) (*Snapshot, error) {
 	} else {
 		recordSource(sourceZhs, true, "")
 	}
+	// 单源登录会先写一条「…正在刷新数据…」的占位消息;这里把它换成真实结果,
+	// 否则设置页会一直挂着「正在刷新数据」,还和单源状态(未登录)自相矛盾打架。
+	finishLoginMessage(snap, res)
 	return snap, nil
 }
 

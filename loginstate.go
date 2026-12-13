@@ -9,9 +9,11 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -312,6 +314,33 @@ func runSourceLogin(key string) (needRefresh bool) {
 		setLoginMessage("「" + sourceName(key) + "」登录成功,正在刷新数据…")
 	}
 	return true
+}
+
+// finishLoginMessage 把单源登录写的「…正在刷新数据…」占位消息换成真实结果。
+// 只在那条占位消息还在时才改写:普通刷新/巡检不该动用户看到的其它提示。
+func finishLoginMessage(snap *Snapshot, res *collectResult) {
+	loginStatusMu.Lock()
+	pending := strings.Contains(loginMsg, "正在刷新数据")
+	loginStatusMu.Unlock()
+	if !pending {
+		return
+	}
+	if res.ZhsSkipped {
+		setLoginMessage("「智慧树」登录成功,但抓取失败:" + res.ZhsWhy)
+		return
+	}
+	courses, items := 0, 0
+	for _, c := range snap.Courses {
+		if c.Platform == platformZhs {
+			courses++
+		}
+	}
+	for _, it := range snap.Items {
+		if strings.HasPrefix(it.Kind, "ai_") {
+			items++
+		}
+	}
+	setLoginMessage(fmt.Sprintf("「智慧树」数据已更新:%d 门课、%d 条任务", courses, items))
 }
 
 // zhsCourseCount 登录成功后数一次智慧课程,仅用于给设置页一句准信。

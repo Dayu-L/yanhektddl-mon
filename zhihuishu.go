@@ -466,6 +466,7 @@ func zhsProbe(s *browserSession) (bool, error) {
 	ok, why := zhsLoginProbe(s)
 	// 不管登没登录都把 cookie 收进罐:登录了下次走纯 HTTP;没登录下次探测
 	// 也能 50ms 给结论,不用为「看一眼」再开页面。
+	// 这里浏览器是刚被导航过的(它自己会续写 cookie),所以采信浏览器那份。
 	if cerr := captureCookiesFromBrowser(s); cerr != nil {
 		logger.Printf("[智慧树] 保存浏览器会话失败:%v", cerr)
 	}
@@ -573,18 +574,11 @@ func evalZhsAITasks(s *browserSession, courseID string, lists [][2]int) (map[str
 // 某个子源接口异常只记日志、另一个照抓 —— 不能因为一个子源拖死整个智慧树。
 // 注意:本函数会把浏览器导航到智慧树域,应在乐学采集之后调用。
 func collectZhihuishu(s *browserSession) ([]Course, []Item, error) {
-	// 先只读地把浏览器里的 cookie 收进罐(~5ms,不开页面):
-	//   · 下面的快速判定看到的才是浏览器的最新状态;
-	//   · 会话 cookie 的保存期限(7 天)也靠这一步每次刷新往后展 ——
-	//     只靠「上次采集时存的那份」的话,超过 7 天没用就会把有效会话误判成失效。
-	if cerr := captureCookiesFromBrowser(s); cerr != nil {
-		logger.Printf("[智慧树] 读取浏览器会话失败:%v", cerr)
-	}
-	// 浏览器里的会话 cookie 关窗即丢,罐里那份还在有效期内 —— 先灌回浏览器,
-	// 否则会出现「探测说已登录、抓取却 401」这种自相矛盾的状态。
-	if serr := seedBrowserCookies(s, "zhihuishu.com"); serr != nil {
-		logger.Printf("[智慧树] 恢复浏览器会话失败:%v", serr)
-	}
+	// 让浏览器与会话罐对齐(见 syncBrowserCookies):
+	//   · 浏览器里的会话 cookie 关窗即丢,罐里那份还在有效期内,要灌回去;
+	//   · 但不能无脑用浏览器覆盖罐 —— 登录流程结束后浏览器会被 kill 掉,
+	//     Chromium 可能还没把新 cookie 落盘,下一个浏览器恢复出来的是旧会话。
+	syncBrowserCookies(s, "zhihuishu.com")
 	// 罐里有凭据且服务端明确说没登录:直接上报,不用为「确认一眼」开页面。
 	// (未登录时导航去智慧课程域只会被甩到登录页,白花 0.3-4 秒)
 	if ok, sure := zhsLoginStateHTTP(); sure && !ok {

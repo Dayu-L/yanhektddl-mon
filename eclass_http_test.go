@@ -1,9 +1,12 @@
 package main
 
 import (
+	"encoding/base64"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -182,5 +185,73 @@ func TestSessionJarHasScope(t *testing.T) {
 	jar.putLocked(storedCookie{Name: "CASTGC", Value: "v", Domain: "onlineservice-api.zhihuishu.com", Path: "/"})
 	if !jar.hasScope("zhihuishu.com") {
 		t.Fatal("host-only 的智慧树 cookie 也应命中 zhihuishu.com")
+	}
+}
+
+// 会话罐与浏览器的对齐判据:谁更新由 jt-cas 的 iat 决定。
+// 线上踩过的坑——登录后浏览器被 kill,Chromium 没把新 cookie 落盘,下一个浏览器
+// 恢复出旧会话;如果无条件「浏览器覆盖罐」,刚拿到的有效会话就被盖成死的。
+func TestCookieIssuedAt(t *testing.T) {
+	mk := func(iat int64) string {
+		payload := base64.RawURLEncoding.EncodeToString([]byte(`{"iat":` + strconv.FormatInt(iat, 10) + `,"exp":1}`))
+		return "eyJhbGciOiJFUzI1NiJ9." + payload + ".sig"
+	}
+	if got := cookieIssuedAt([]storedCookie{{Name: "jt-cas", Value: mk(1797158844)}}); got != 1797158844 {
+		t.Fatalf("iat 解析错:%d", got)
+	}
+	if got := cookieIssuedAt([]storedCookie{{Name: "CASTGC", Value: "TGT-1"}}); got != 0 {
+		t.Fatalf("没有 jt-cas 时应返回 0,得到 %d", got)
+	}
+	if got := cookieIssuedAt([]storedCookie{{Name: "jt-cas", Value: "bad.token"}}); got != 0 {
+		t.Fatalf("解析失败时应返回 0,得到 %d", got)
+	}
+}
+
+// 真起浏览器:罐里是新会话、浏览器里是旧会话(复现「被 kill 的浏览器留下的副本」),
+// syncBrowserCookies 结束后两边都必须是最新的那份。
+func TestSyncBrowserCookiesKeepsNewer(t *testing.T) {
+	if testing.Short() {
+		t.Skip("联网冒烟测试,-short 跳过")
+	}
+	withTempSettings(t)
+	oldProfile := profileDir
+	dir, err := os.MkdirTemp("", "sync-cookie-*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	profileDir = filepath.Join(dir, "profile")
+	os.MkdirAll(profileDir, 0o755)
+	defer func() {
+		profileDir = oldProfile
+		os.RemoveAll(dir)
+	}()
+
+	s, err := openBrowser(false)
+	if err != nil {
+		t.Fatalf("启动浏览器失败:%v", err)
+	}
+	defer s.close()
+
+	mk := func(iat int64) string {
+		payload := base64.RawURLEncoding.EncodeToString([]byte(`{"iat":` + strconv.FormatInt(iat, 10) + `}`))
+		return "eyJhbGciOiJFUzI1NiJ9." + payload + ".sig"
+	}
+	const newer, older = int64(1797158844), int64(1797000000)
+
+	jar := sessionCookies()
+	jar.putLocked(storedCookie{Name: "jt-cas", Value: mk(newer), Domain: ".zhihuishu.com", Path: "/"})
+	setBrowserCookie(t, s, "jt-cas", mk(older), ".zhihuishu.com")
+
+	syncBrowserCookies(s, "zhihuishu.com")
+
+	if got := cookieIssuedAt(jarCookies("zhihuishu.com")); got != newer {
+		t.Fatalf("罐里的新会话被浏览器的旧副本盖掉了:iat=%d", got)
+	}
+	bc, err := browserCookies(s, "zhihuishu.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cookieIssuedAt(bc); got != newer {
+		t.Fatalf("浏览器应被灌回罐里的新会话,实际 iat=%d", got)
 	}
 }

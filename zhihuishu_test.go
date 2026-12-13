@@ -1,10 +1,15 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/chromedp"
 )
 
 // secretStr 的加密口径必须与站点逐字节一致,否则所有 /gateway/t/* 接口都会
@@ -306,5 +311,21 @@ func TestZhsLoginEntryURL(t *testing.T) {
 	}
 	if !strings.Contains(zhsLoginEntryURL, "service=https%3A%2F%2Fai-smart-course-student-pro.zhihuishu.com%2F") {
 		t.Fatalf("service 应编码后指回智慧课程域,实际 %s", zhsLoginEntryURL)
+	}
+}
+
+// 只给测试用:把一条 cookie 写进当前标签页。
+func setBrowserCookie(t *testing.T, s *browserSession, name, value, domain string) {
+	t.Helper()
+	nctx, cancel := context.WithTimeout(s.tab, 30*time.Second)
+	defer cancel()
+	_, err := chromedp.Run(nctx, func(ctx context.Context, tg *chromedp.Target) (chromedp.Void, error) {
+		_, e := cdp.Call(ctx, tg, network.SetCookies, network.SetCookiesParams{Cookies: []*network.CookieParam{{
+			Name: name, Value: value, Domain: domain, Path: "/",
+		}}})
+		return chromedp.Void{}, e
+	})
+	if err != nil {
+		t.Fatalf("写入浏览器 cookie 失败:%v", err)
 	}
 }
