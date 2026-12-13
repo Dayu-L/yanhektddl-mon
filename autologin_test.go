@@ -174,6 +174,60 @@ func TestSecretRoundTrip(t *testing.T) {
 	}
 }
 
+// 凭据不可用时必须报出具体原因:四种情况全报同一句话,会把「DPAPI 解密失败」
+// 误当成「没填密码」,用户怎么重填都没用(换过机器/Windows 账户就会踩到)。
+func TestAutoLoginCredProblem(t *testing.T) {
+	_ = currentSettings() // 先把磁盘那份读进缓存,再直接覆盖它(不走 saveSettings:那会动计划任务)
+	settingsMu.Lock()
+	old := *settingsData
+	settingsMu.Unlock()
+	t.Cleanup(func() {
+		settingsMu.Lock()
+		*settingsData = old
+		settingsMu.Unlock()
+	})
+
+	set := func(s Settings) string {
+		settingsMu.Lock()
+		*settingsData = s
+		settingsMu.Unlock()
+		return autoLoginCredProblem()
+	}
+
+	base := Settings{CheckTime: "09:00", CloseBehavior: closeBehaviorTray}
+	if why := set(base); why != autoLoginHintOff {
+		t.Errorf("开关关闭时应提示开关, got %q", why)
+	}
+
+	on := base
+	on.AutoLogin = true
+	if why := set(on); !strings.Contains(why, "学号") {
+		t.Errorf("缺学号时提示应指向学号, got %q", why)
+	}
+
+	on.SchoolSid = "1120231337"
+	if why := set(on); !strings.Contains(why, "密码") || strings.Contains(why, "解不开") {
+		t.Errorf("缺密码时提示应指向密码, got %q", why)
+	}
+
+	on.PasswordEnc = "CIPHER"
+	if why := set(on); !strings.Contains(why, "解不开") {
+		t.Errorf("密文损坏时提示应指向解密失败, got %q", why)
+	}
+
+	enc, err := protectSecret("secret")
+	if err != nil {
+		t.Fatalf("加密失败: %v", err)
+	}
+	on.PasswordEnc = enc
+	if why := set(on); why != "" {
+		t.Errorf("凭据齐全时不应报原因, got %q", why)
+	}
+	if sid, pwd, ok := autoLoginCreds(); !ok || sid != "1120231337" || pwd != "secret" {
+		t.Errorf("凭据应该可用, got (%q,%q,%v)", sid, pwd, ok)
+	}
+}
+
 func TestAutoLoginStateMessages(t *testing.T) {
 	seen := map[string]bool{}
 	for _, st := range []autoLoginState{autoLoginOff, autoLoginOK, autoLoginNeedUser, autoLoginFailed} {

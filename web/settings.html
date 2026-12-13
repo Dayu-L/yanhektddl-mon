@@ -484,16 +484,55 @@ function syncCredState() {
 
 autoLoginEl.addEventListener('change', syncCredState);
 
+// settingsBody 把当前表单收成 /api/settings 的请求体。保存和「立即测试」共用,
+// 保证两处发的内容永远一致。
+function settingsBody() {
+  const radio = document.querySelector('input[name="closeBehavior"]:checked');
+  return {
+    auto_check: autoEl.checked,
+    check_time: timeEl.value || '09:00',
+    close_behavior: radio ? radio.value : 'tray',
+    auto_login: autoLoginEl.checked,
+    school_sid: sidEl.value.trim(),
+    password: pwdEl.value
+  };
+}
+
+// postSettings 把当前表单落盘;成功时顺手清空密码框。
+async function postSettings() {
+  const res = await fetch('/api/settings', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settingsBody())
+  });
+  const data = await res.json().catch(() => ({}));
+  if (res.ok) {
+    pwdEl.value = '';
+    if (data.has_password) {
+      pwdHint.textContent = '已保存密码(留空则沿用);要换密码直接填写。';
+    }
+  }
+  return { ok: res.ok, data: data };
+}
+
 testAutoBtn.addEventListener('click', async () => {
-  autoLoginMsg.textContent = '正在用无头浏览器试登一次,最长约 30 秒…';
+  // 「立即测试」读的是**已保存**的设置,表格里刚勾的开关、刚敲的密码不算数。
+  // 所以先把当前表单存一遍,否则会白报「自动登录还没开启」。
+  autoLoginMsg.textContent = '正在保存设置并试登一次,最长约 30 秒…';
   testAutoBtn.disabled = true;
   try {
-    const res = await fetch('/api/autologin', { method: 'POST' });
-    const data = await res.json().catch(() => ({}));
-    const extra = data.detail ? '（学校返回：' + data.detail + '）' : '';
-    autoLoginMsg.textContent = data.ok
-      ? '✓ ' + (data.message || '自动登录成功')
-      : '✗ ' + (data.message || data.error || '自动登录没成') + extra;
+    const saved = await postSettings();
+    if (!saved.ok) {
+      autoLoginMsg.textContent = '✗ ' + (saved.data.error || '设置没保存成功') +
+        '(测试用的是已保存的设置,请先解决上面的问题)';
+    } else {
+      const res = await fetch('/api/autologin', { method: 'POST' });
+      const data = await res.json().catch(() => ({}));
+      const extra = data.detail ? '（学校返回：' + data.detail + '）' : '';
+      autoLoginMsg.textContent = data.ok
+        ? '✓ ' + (data.message || '自动登录成功')
+        : '✗ ' + (data.message || data.error || '自动登录没成') + extra;
+    }
   } catch (e) {
     autoLoginMsg.textContent = '✗ 无法连接本地服务,请关闭窗口后重新打开程序。';
   }
@@ -612,31 +651,13 @@ async function syncDeepState() {
 }
 
 saveBtn.addEventListener('click', async () => {
-  const radio = document.querySelector('input[name="closeBehavior"]:checked');
-  const body = {
-    auto_check: autoEl.checked,
-    check_time: timeEl.value || '09:00',
-    close_behavior: radio ? radio.value : 'tray',
-    auto_login: autoLoginEl.checked,
-    school_sid: sidEl.value.trim(),
-    password: pwdEl.value
-  };
   saveBtn.disabled = true;
   saveBtn.textContent = '正在保存…';
   try {
-    const res = await fetch('/api/settings', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body)
-    });
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
+    const { ok, data } = await postSettings();
+    if (!ok) {
       showStatus('✗ ' + (data.error || '保存失败'), 'err');
     } else {
-      pwdEl.value = '';
-      if (data.has_password) {
-        pwdHint.textContent = '已保存密码(留空则沿用);要换密码直接填写。';
-      }
       showStatus('✓ 设置已保存' + (data.auto_check
         ? ',每天 ' + data.check_time + ' 自动检测'
         : ',自动检测已关闭') + (data.auto_login ? ',自动登录已开启' : ''), 'ok');

@@ -194,6 +194,33 @@ func autoLoginCreds() (sid, password string, ok bool) {
 	return sid, pwd, true
 }
 
+// autoLoginCredProblem 说明自动登录凭据当前为什么不可用("" = 可用)。
+//
+// 判据和 autoLoginCreds 同源(都以磁盘上的 settings.json 为准),只是把「不可用」
+// 拆成具体原因,免得四种情况都报成同一句话误导人 —— 尤其是 DPAPI 解密失败,
+// 加密凭据跟着 exe 换了机器或者换过 Windows 账户时就会踩到,和「没填密码」是两回事。
+func autoLoginCredProblem() string {
+	s := currentSettings()
+	if !s.AutoLogin {
+		return autoLoginHintOff
+	}
+	if strings.TrimSpace(s.SchoolSid) == "" {
+		return "还没保存学号,填好后点『保存设置』"
+	}
+	if s.PasswordEnc == "" {
+		return "还没保存密码,填好后点『保存设置』"
+	}
+	pwd, err := unprotectSecret(s.PasswordEnc)
+	if err != nil || pwd == "" {
+		logger.Printf("[登录] 自动登录:读取保存的密码失败(%v)", err)
+		return "已保存的密码解不开(换过电脑或 Windows 账户就会这样),请重新填写密码并保存"
+	}
+	return ""
+}
+
+// autoLoginHintOff 自动登录开关没开时的统一提示。
+const autoLoginHintOff = "自动登录开关没打开:勾上『自动登录』后点『保存设置』再测试"
+
 // autoLoginLastErr 最近一次自动登录失败时页面给的提示(密码错误等),
 // 给设置页展示用;成功/切换时清空。
 var autoLoginLastErr struct {
@@ -379,11 +406,8 @@ func runAutoLoginTest() (autoLoginState, error) {
 	}
 	defer autoLoginTestBusy.Store(false)
 
-	if _, _, ok := autoLoginCreds(); !ok {
-		if !currentSettings().AutoLogin {
-			return autoLoginOff, errors.New("自动登录还没开启")
-		}
-		return autoLoginOff, errors.New("学号或密码还没保存完整")
+	if why := autoLoginCredProblem(); why != "" {
+		return autoLoginOff, errors.New(why)
 	}
 	if !profileMu.TryLock() {
 		return autoLoginNeedUser, errors.New("正在抓取数据或登录中,等它结束再试")
