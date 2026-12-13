@@ -33,7 +33,6 @@ var (
 	// 数据来源标识:速查页据此打标签并做筛选,关闭时间表据此区分平台
 	platformEclass = "乐学"
 	platformZhs    = "智慧树"
-	platformAita   = "延河课堂"
 )
 
 // ---------------------------------------------------------------- 文本处理
@@ -259,7 +258,7 @@ func mdTable(rows []*Row, now time.Time) string {
 func writeReports(rep *Report, urgentDays int) {
 	now := rep.Now
 	var L []string
-	L = append(L, "# 📌 延河课堂 / 乐学 / 智慧树 DDL 监控报告\n")
+	L = append(L, "# 📌 乐学 / 智慧树 DDL 监控报告\n")
 	L = append(L, fmt.Sprintf("> 生成时间:%s (北京时间)  ", now.Format("2006-01-02 15:04:05")))
 	unfinished := 0
 	ignoredCount := 0
@@ -303,7 +302,7 @@ func writeReports(rep *Report, urgentDays int) {
 		L = append(L, mdTable(rep.Bucket.Unknown, now))
 	}
 
-	L = append(L, "\n## 🏁 课程开放截止时间(延河课堂 / 智慧树)\n")
+	L = append(L, "\n## 🏁 课程开放截止时间(智慧树)\n")
 	if len(rep.Closes) > 0 {
 		L = append(L, "| 课程 | 平台 | 开课学院 | 关闭时间(北京) | 状态 |")
 		L = append(L, "|---|---|---|---|---|")
@@ -364,8 +363,7 @@ func writeReports(rep *Report, urgentDays int) {
 		}
 		note := strings.TrimSpace(c.Platform + " " + c.College)
 		w.Write([]string{"课程关闭", c.Title, "", "",
-			c.End.Format("2006-01-02 15:04:05"), left, "", note,
-			"https://aita.yanhekt.cn/education/?tenant_code=21#/home"})
+			c.End.Format("2006-01-02 15:04:05"), left, "", note, ""})
 	}
 	w.Flush()
 }

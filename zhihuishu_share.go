@@ -151,8 +151,8 @@ func zhsSharePageURL(c zhsShareCourse) string {
 }
 
 // zhsShareCourseToCourse 共享课 -> 快照里的 Course。
-// EndAt 留 0:报告里「课程开放截止时间」一栏目前只放延河课堂口径的数据,
-// 智慧树课程(sharedEnd 是毫秒)等前端做好平台标识后再合并进去。
+// 共享课的 courseEndTime 是毫秒时间戳,换算成 EndAt 后进报告里的
+// 「课程开放截止时间」表(乐学不提供课程结束时间,所以那张表只有智慧树的课)。
 func zhsShareCourseToCourse(c zhsShareCourse) Course {
 	// 共享课给的是毫秒时间戳;courseEndTime 即课程关闭时间
 	return Course{

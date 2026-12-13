@@ -2,7 +2,7 @@
 
 ## 程序功能(一句话)
 
-延河课堂/北理工乐学 + 智慧树(共享课、智慧课程)的 DDL 监控:单文件 Go exe 驱动系统 Edge 抓取本人课程作业/考试/话题讨论截止日期,本地服务 + 托盘 + 速查窗口,可选每日 9:00 通知。详细说明见 [README.md](README.md),平台接口细节见 [docs/zhihuishu-api.md](docs/zhihuishu-api.md) 与 [docs/zy-cdc-api.md](docs/zy-cdc-api.md)(乐学 zy-cdc 端点与新旧前端路由)。
+北理工乐学(zy-cdc)+ 智慧树(共享课、智慧课程)的 DDL 监控:单文件 Go exe 抓取本人课程作业/考试/话题讨论截止日期,本地服务 + 托盘 + 速查窗口,可选每日 9:00 通知。程序名与 exe 名沿用旧称「延河课堂 DDL」(`appTitle`),延河课堂(aita.yanhekt.cn)已不再是数据源。详细说明见 [README.md](README.md),平台接口细节见 [docs/zhihuishu-api.md](docs/zhihuishu-api.md) 与 [docs/zy-cdc-api.md](docs/zy-cdc-api.md)(乐学 zy-cdc 端点与新旧前端路由)。
 
 ## 项目结构与调试
 
@@ -11,7 +11,6 @@ yanhektddl-mon/
 ├─ main.go               # 入口:参数分发;go:embed web/ 页面
 ├─ browser.go / js.go    # 抓取:chromedp 驱动系统 Edge;平台接口 JS 片段
 ├─ eclass_http.go        # 乐学纯 HTTP 采集(深扫不开浏览器)
-├─ aita_http.go          # 延河课堂纯 HTTP 采集(课程表,含课程关闭时间)
 ├─ session_jar.go        # 两平台共用的加密 cookie 罐(CAS/Keycloak 层也存)
 ├─ zhihuishu.go          # 智慧树:secretStr 加密、登录探测、智慧课程(作业/考试/话题讨论)
 ├─ zhihuishu_share.go    # 智慧树共享课:recruitId 编码、Go 侧 HTTP、网关预热
@@ -20,7 +19,7 @@ yanhektddl-mon/
 ├─ server.go             # 页面与 /api/* 路由(经 mygo 自定义协议 mygo:// 提供,不开端口)
 ├─ shell.go / tray.go    # 桌面外壳:窗口/托盘/单实例/关闭行为(mygo);登录向导
 ├─ login.go              # 首次登录向导
-├─ autologin.go          # 可选自动登录:乐学填统一身份认证表单(全自动);延河课堂填完账号密码只剩图形验证码
+├─ autologin.go          # 可选自动登录:乐学填统一身份认证表单(全自动)
 ├─ secret_windows.go     # 凭据加密 DPAPI(CryptProtectData);secret_other.go 为非 Windows 占位
 ├─ loginstate.go         # 三路数据源登录态记录(login_status.json)+ 设置页「检查登录状态」
 ├─ platform_windows.go   # Win32 适配:控制台/DPI/错误弹框/子进程隐藏(纯 syscall,禁止引入 CGO)
@@ -75,7 +74,7 @@ Get-Content server.log -Tail 20         # 服务是否存活/窗口与托盘日�
   同类页面只能有一个窗口;`/login` 是临时页,不参与去重。
 - 程序自己关窗口用 `dismissWindow`(`Destroy`),不要用 `Close`:后者会走
   `OnClose`,在"留在托盘"模式下会被拦成 `Hide`,窗口关不掉、角色表也清不干净。
-  细节与实机验证见 `docs/window-dedupe-fix.md`。日志里出现 "[智慧树] 未登录或会话失效" 说明该数据源没登记:`--fetch --visible` 或登录向导会依次给乐学(必需)→延河(可选)→智慧树(可选)三次登录机会,已登录的会自动跳过提示;不登录只是少一个数据源。
+  细节与实机验证见 `docs/window-dedupe-fix.md`。日志里出现 "[智慧树] 未登录或会话失效" 说明该数据源没登记:`--fetch --visible` 或登录向导会依次给乐学(必需)→智慧树(可选)两次登录机会,已登录的会自动跳过提示;不登录只是少一个数据源。
 
 ## Git 操作规范
 
@@ -126,7 +125,7 @@ gh release upload v0.4.1 dist\yanhektddl-setup-0.4.1.exe -R Dayu-L/yanhektddl-mo
 - 版本号三处同源:`main.go` 的 `version`、`installer/installer.iss`、`installer/build-installer.ps1`;发布时统一改动,或用 `./installer/build-installer.ps1 -Version x.y.z` 一次注入
 - 新增 Windows 能力优先写进 `platform_windows.go`(纯 syscall);**禁止引入需要 CGO 的依赖**(本机无 gcc,且会破坏单文件分发)
 - 抓取逻辑改动的验收标准:`--fetch` 全链路真实跑通,不是"编译通过"
-- 新增数据源一律「尽力而为」:未登录/接口异常只能记日志跳过(参考 `browser.go` 阶段 4 + `logZhsSkip`),不得让延河/乐学的核心流程失败
+- 新增数据源一律「尽力而为」:未登录/接口异常只能记日志跳过(参考 `browser.go` 阶段 4 + `logZhsSkip`),不得让乐学的核心流程失败
 - **只有一种扫描模式(全量)**。`/api/refresh`(速查页「刷新数据」)、定时巡检、登录后补抓
   走的都是同一套 `collectSnapshotBackground(days)`,没有浅扫/深扫之分,也没有
   `deep` 参数、`--deep` 开关、`/api/status` 的 `deep` 字段。刷新位由 `startRefresh` 抢占,并发回 409。
@@ -138,9 +137,9 @@ gh release upload v0.4.1 dist\yanhektddl-setup-0.4.1.exe -R Dayu-L/yanhektddl-mo
 `login_required` 置真,登录一律由用户主动触发(设置页单源登录 / 登录向导 / `--fetch`)。
 `collectSnapshotMode` 的 `autoLogin` 参数就是这条边界。
 
-乐学与延河课堂采集都优先走纯 HTTP(`eclass_http.go` / `aita_http.go`),凭据是
-`session_jar.go` 那份加密 cookie 罐(`settings.json` 的 `session_cookies_enc`):
-有效期内乐学深扫 61 个请求并发打、约 1-2 秒,延河课程表 1 个请求,两个平台都**不起浏览器**;
+乐学采集优先走纯 HTTP(`eclass_http.go`),凭据是 `session_jar.go` 那份加密 cookie 罐
+(`settings.json` 的 `session_cookies_enc`):有效期内整轮扫描 61 个请求并发打、约 1-2 秒,
+**不起浏览器**;
 失效才回落到浏览器会话,成功后 `captureCookiesFromBrowser` 把整罐(含 CAS/Keycloak 层)存回来。
 改动这条链路时注意三点:
 - 「会话失效」和「网络错误」必须分开判(`isEclassAuthFailure` / `errNotLoggedIn`),只有前者能清 cookie;

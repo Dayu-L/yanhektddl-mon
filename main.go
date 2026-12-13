@@ -60,7 +60,7 @@ func main() {
 	quitFlag := flag.Bool("quit", false, "通知运行中的桌面服务退出")
 	settingsFlag := flag.Bool("settings", false, "桌面模式下直接打开设置窗口")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "延河课堂/乐学 DDL 监控(无参数 = 桌面模式:托盘常驻 + 速查窗口)")
+		fmt.Fprintln(os.Stderr, "乐学 DDL 监控(无参数 = 桌面模式:托盘常驻 + 速查窗口)")
 		flag.PrintDefaults()
 	}
 	flag.CommandLine.Parse(preprocessArgs(os.Args[1:]))

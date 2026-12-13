@@ -1,8 +1,6 @@
 package main
 
 // 在浏览器会话内执行的四段 JS:
-//   jsCheckLogin    —— aita 登录态探测(登录向导的延河课堂阶段用)
-//   jsFetchCourses  —— 延河课堂课程列表(含课程关闭时间 EndAt)
 //   jsFetchTodos    —— 乐学聚合待办接口 /api/todos,只用来探会话是否可用
 //   jsFetchMyCourses—— /api/my-courses:课程表 + 逐课扫描的课程号
 //   jsCollectEclass —— 按类型的列表接口(homework-activities /
@@ -10,34 +8,6 @@ package main
 //   jsZhsAICourses  —— 智慧树:智慧课程列表(secretStr 已由 Go 侧算好)
 //   jsZhsAITasks    —— 智慧树:某门课程的作业/考试/话题讨论任务列表
 // 返回值统一为 JSON.stringify 字符串,便于 Go 解析。
-
-// 在 aita.yanhekt.cn 域内探测登录状态
-const jsCheckLogin = `async () => {
-  try {
-    const r = await fetch('` + courseAPI + `', {credentials: 'include',
-      headers: {'accept-content-type': 'application/json', 'x-requested-with': 'XMLHttpRequest'}});
-    if (!r.ok) return JSON.stringify({ok: false});
-    const j = await r.json();
-    return JSON.stringify({ok: !!(j.params && j.params.result && j.params.result.data)});
-  } catch (e) { return JSON.stringify({ok: false}); }
-}`
-
-// 抓取延河课堂全部课程(在 aita.yanhekt.cn 域内执行)。
-// 会话失效返回 error 字段(HTTP 401),Go 侧据此走"沿用缓存"分支。
-const jsFetchCourses = `async () => {
-  const r = await fetch('` + courseAPI + `', {credentials: 'include',
-    headers: {'accept-content-type': 'application/json', 'x-requested-with': 'XMLHttpRequest'}});
-  if (!r.ok) return JSON.stringify({error: 'HTTP ' + r.status});
-  const j = await r.json();
-  const res = j.params && j.params.result;
-  if (!res || !res.data) return JSON.stringify({error: 'no data'});
-  const courses = res.data.map(c => ({
-    id: c.Id, title: c.Title, teacher: c.Teacher || '',
-    college: c.KkxyName || '', zyId: c.zhiyuan_id ? String(c.zhiyuan_id) : '',
-    endAt: c.EndAt || 0, term: c.TermName || ''
-  }));
-  return JSON.stringify({total: res.total, courses: courses});
-}`
 
 // eclass 待办就绪探测:登录向导轮询用(在乐学域内执行)
 const jsTodosReady = `async () => {
@@ -52,7 +22,7 @@ const jsTodosReady = `async () => {
 }`
 
 // 本人课程列表(逐课扫描的课程号来源)。有了它,乐学的扫描不再依赖
-// 延河课堂那边的课程表 —— 延河会话过期时照样能扫全。
+// (课程号即乐学的 course_id,不再依赖任何外部课程表)。
 const jsFetchMyCourses = `async () => {
   try {
     const r = await fetch('/api/my-courses', {credentials: 'include'});
@@ -67,7 +37,7 @@ const jsFetchMyCourses = `async () => {
 
 // 乐学聚合待办(只作为会话探针:整轮数据的来源是 jsCollectEclass)。
 // /api/todos 一次返回全部课程"未提交且未过期"的任务,字段齐全
-// (course_id 即延河课堂 zhiyuan_id);再一轮并行 fetch 补作业详情
+// (course_id 即乐学课程号);再一轮并行 fetch 补作业详情
 // (user_submit_count / 描述)。考试本就未提交,无需提交状态字段。
 const jsFetchTodos = `async () => {
   const r = await fetch('/api/todos?no-intercept=true', {credentials: 'include'});

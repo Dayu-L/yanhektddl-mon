@@ -138,11 +138,11 @@ func normalizeItem(it Item, submitted map[string][]interface{}) Item {
 	return it
 }
 
-// normalizeCourse 给课程补上来源标识;旧快照没有该字段时兜底为延河课堂
-// (历史快照里的课程只可能来自延河课堂的课程列表)。
+// normalizeCourse 给课程补上来源标识。旧快照没有该字段时兜底为乐学:
+// 乐学是课程表的唯一来源,智慧树的课程自己带 Platform。
 func normalizeCourse(c Course) Course {
 	if c.Platform == "" {
-		c.Platform = platformAita
+		c.Platform = platformEclass
 	}
 	return c
 }

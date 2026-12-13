@@ -93,11 +93,6 @@ func pingEclass() (ok, needLogin bool) {
 	// (保温每 10 分钟一次,不起浏览器能省掉一整套 Edge 进程来回)。
 	if len(sessionCookies().snapshot()) > 0 {
 		if _, err := newEclassClient().getJSON("/api/todos?no-intercept=true"); err == nil {
-			// 延河课堂(PHPSESSID)不活动就会失效,顺手 ping 一次;
-			// 它是可选数据源,失败只记日志,不影响保温结论。
-			if _, aerr := collectAitaHTTP(); aerr != nil {
-				logger.Printf("[保温] 延河课堂探测失败(可选数据源,忽略):%v", aerr)
-			}
 			return true, false
 		} else if errors.Is(err, errEclassNotLoggedIn) {
 			logger.Printf("[保温] 纯 HTTP 探测:乐学会话已失效")

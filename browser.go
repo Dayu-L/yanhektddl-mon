@@ -24,7 +24,6 @@ const (
 	bootTO      = 30 * time.Second  // 浏览器启动(管道模式之外的握手)上限
 	pipeBootTO  = 12 * time.Second  // 管道模式首次尝试上限:旧版浏览器不认 Windows 管道参数,尽快回退
 	todosWaitTO = 15 * time.Second  // eclass 待办轮询窗口:覆盖会话过期后的 CAS 静默续期重定向链
-	aitaLoginTO = 90 * time.Second  // 登录向导中延河课堂(可选步骤)的等待上限
 	zhsLoginTO  = 120 * time.Second // 登录向导中智慧树(可选数据源)的等待上限:微信扫码/手机号登录预留时间
 )
 
@@ -315,36 +314,7 @@ func waitLoginEclass(s *browserSession, timeout time.Duration) bool {
 	return pollProbe(s, jsTodosReady, eclassHome, timeout)
 }
 
-// waitLoginAita 登录向导第 2 步(可选):登录延河课堂以更新课程关闭时间。
-// 开了自动登录时,账号密码会被自动填好(图形验证码仍是人工),
-// 不输入可直接等待超时,程序会沿用上次快照的课程数据。
-func waitLoginAita(s *browserSession, timeout time.Duration) bool {
-	ok, prefilled, why := autoLoginAita(s)
-	if ok {
-		logger.Printf("[登录] 延河课堂:%s", why)
-		recordSource(sourceAita, true, "")
-		return true
-	}
-	if !prefilled {
-		// 没启用自动登录(或登录页没认出来):保持原行为,先把页面打开
-		_ = s.navigate(portalURL, 0)
-	}
-	s.bringToFront()
-	fmt.Println()
-	fmt.Println("------------------------------------------------------------")
-	fmt.Println(">>> 可选:登录延河课堂,更新课程关闭时间 <<<")
-	if prefilled {
-		fmt.Println("    " + why + ",点「登录」即可")
-	} else {
-		fmt.Println("    账号 + 密码 + 图形验证码;不输入则沿用上次数据,")
-	}
-	fmt.Printf("    %d 秒后自动继续\n", int(timeout.Seconds()))
-	fmt.Println("------------------------------------------------------------")
-	fmt.Println()
-	return pollProbe(s, jsCheckLogin, portalURL, timeout)
-}
-
-// waitLoginZhihuishu 登录向导第 3 步(可选):登录智慧树在线学堂。
+// waitLoginZhihuishu 登录向导第 2 步(可选):登录智慧树在线学堂。
 // 该平台用微信扫码/手机号登录,登录态与乐学的 CAS 互不相干,
 // 所以单独开一次窗口轮询;超时则跳过该可选数据源(智慧课程)。
 // 轮询只认用户信息(jsZhsLoginReady):课程列表为空不等于没登录,
@@ -382,77 +352,19 @@ type collectResult struct {
 	Courses    []Course
 	Items      []Item
 	Submitted  map[string][]interface{}
-	AitaOK     bool   // 延河课堂课程列表本次是否取到(可选数据源)
 	ZhsSkipped bool   // 可选数据源「智慧树」本次被跳过(未登录/接口异常)
 	ZhsWhy     string // 跳过的原因,给设置页的登录状态用
 }
 
-// fetchAitaCourses 延河课堂课程列表(含课程关闭时间 EndAt)。
-// 该平台会话很短且不走 CAS 续期,所以只作为"尽力而为"的数据源:
-// ok=false 时调用方沿用上次快照的课程,核心待办抓取不受影响。
-func fetchAitaCourses(s *browserSession) ([]Course, bool) {
-	if err := s.navigate(portalURL, 0); err != nil {
-		return nil, false
-	}
-	// 导航刚完成 JS 上下文可能未就绪,重试 3 次
-	for attempt := 0; attempt < 3; attempt++ {
-		out, err := s.eval("(" + jsFetchCourses + ")()")
-		if err == nil {
-			var res struct {
-				Total   int      `json:"total"`
-				Courses []Course `json:"courses"`
-				Error   string   `json:"error"`
-			}
-			if json.Unmarshal([]byte(out), &res) == nil {
-				if res.Error == "" && res.Total > 0 {
-					for i := range res.Courses {
-						res.Courses[i].Platform = platformAita
-					}
-					return res.Courses, true
-				}
-				return nil, false // HTTP 401 等明确失败,重试无意义
-			}
-		}
-		time.Sleep(700 * time.Millisecond)
-	}
-	return nil, false
-}
-
-// probeAita 探测延河课堂会话(可选数据源):只看课程接口是否放行,不抓课程。
-// 导航刚回来时 JS 上下文可能未就绪,重试几次;拿不到明确结果按未登录处理。
-func probeAita(s *browserSession) bool {
-	if err := s.navigate(portalURL, 0); err != nil {
-		return false
-	}
-	for attempt := 0; attempt < 3; attempt++ {
-		if aitaLoggedIn(s) {
-			return true
-		}
-		time.Sleep(700 * time.Millisecond)
-	}
-	return false
-}
-
-// tryCollect 三阶段(只有一种扫描模式:全量):
+// tryCollect 两阶段(只有一种扫描模式:全量):
 //
-//	阶段 1  延河课堂课程列表 —— 尽力而为,失败沿用缓存
-//	阶段 2  乐学:逐门课扫作业/考试/问卷 + 提交状态 —— 核心数据,必须成功
-//	阶段 3  智慧树(共享课 + 智慧课程)的作业/考试/话题讨论 —— 增量数据源,失败只记日志
+//	阶段 1  乐学:逐门课扫作业/考试/问卷 + 提交状态 —— 核心数据,必须成功
+//	阶段 2  智慧树(共享课 + 智慧课程)的作业/考试/话题讨论 —— 增量数据源,失败只记日志
 //
+// 课程表也来自乐学的 /api/my-courses(标题、教师、开课学院),不再依赖延河课堂。
 // 未登录 -> errNotLoggedIn;成功 -> 结构化结果。
 func tryCollect(s *browserSession) (*collectResult, error) {
-	// ---- 阶段 1:延河课堂(有 cookie 就先纯 HTTP,不起浏览器)----
-	courses, aitaOK := collectAita(s)
-	if !aitaOK {
-		if snap, err := loadSnapshot(); err == nil && len(snap.Courses) > 0 {
-			courses = snap.Courses
-			fmt.Printf(">> 延河课堂会话失效,课程/关闭时间沿用上次快照(%d 门课)\n", len(courses))
-		}
-	} else {
-		fmt.Printf(">> 延河课堂:共 %d 门课\n", len(courses))
-	}
-
-	// ---- 阶段 2:乐学(全量)----
+	// ---- 阶段 1:乐学(全量)----
 	// 有会话 cookie 时完全不起浏览器(纯 HTTP 并发抓,约 1-2 秒);
 	// 没有或已失效才回落到浏览器会话,成功后把 cookie 存下来。
 	ec, err := collectEclass(s)
@@ -462,14 +374,13 @@ func tryCollect(s *browserSession) (*collectResult, error) {
 		}
 		return nil, err
 	}
-	// 乐学这边的课程(含待办里新出现的半途选课)补进课程表
-	mergeCourseTitles(&courses, ec.Courses)
+	courses := ec.Courses
 	items := ec.Items
 	submitted := ec.Submitted
 
-	// ---- 阶段 4:智慧树(在线学堂)共享课 + 智慧课程 ----
-	// 放在最后:它会把浏览器导航到智慧树域,不能影响上面的 eclass 抓取。
-	// 该平台未登录/接口异常都只跳过,不阻死延河课堂的主流程。
+	// ---- 阶段 2:智慧树(在线学堂)共享课 + 智慧课程 ----
+	// 放在最后:它会把浏览器导航到智慧树域,不能影响上面的乐学抓取。
+	// 该平台未登录/接口异常都只跳过,不阻死主流程。
 	zhsSkipped := false
 	zhsWhy := ""
 	if ais, aiItems, zhsErr := collectZhihuishu(s); zhsErr != nil {
@@ -482,7 +393,7 @@ func tryCollect(s *browserSession) (*collectResult, error) {
 		fmt.Printf(">> 智慧树:%d 门课,任务 %d 条\n", len(ais), len(aiItems))
 	}
 	return &collectResult{Courses: courses, Items: items,
-		Submitted: submitted, AitaOK: aitaOK,
+		Submitted:  submitted,
 		ZhsSkipped: zhsSkipped, ZhsWhy: zhsWhy}, nil
 }
 
@@ -528,9 +439,6 @@ func collectSnapshotMode(visible, forceLogin, autoLogin bool) (*Snapshot, error)
 		if !waitLoginEclass(s, loginWait) {
 			return nil, errors.New("等待统一身份认证超时,未获取到有效会话")
 		}
-		if !waitLoginAita(s, aitaLoginTO) {
-			fmt.Println(">> 已跳过延河课堂登录:课程关闭时间沿用上次快照")
-		}
 		if !ensureZhsLogin(s) {
 			fmt.Println(">> 已跳过智慧树:本次不抓取智慧课程")
 		}
@@ -571,9 +479,6 @@ func collectSnapshotMode(visible, forceLogin, autoLogin bool) (*Snapshot, error)
 			if !waitLoginEclass(s, loginWait) {
 				return nil, errors.New("等待统一身份认证超时,未获取到有效会话")
 			}
-			if !waitLoginAita(s, aitaLoginTO) {
-				fmt.Println(">> 已跳过延河课堂登录:课程关闭时间沿用上次快照")
-			}
 			if !ensureZhsLogin(s) {
 				fmt.Println(">> 已跳过智慧树:本次不抓取智慧课程")
 			}
@@ -589,7 +494,7 @@ func collectSnapshotMode(visible, forceLogin, autoLogin bool) (*Snapshot, error)
 
 	// 可选数据源「智慧树」的登录时机:
 	//   · 无可见窗口(定时巡检/计划任务)没人能登录 —— 只在智慧树被跳过时提示一句;
-	//   · 有可见窗口(--fetch --visible / 登录向导)且阶段 4 确实跳过了 —— 先探登录态,
+	//   · 有可见窗口(--fetch --visible / 登录向导)且阶段 2 确实跳过了 —— 先探登录态,
 	//     没登录才弹提示,登录成功后补抓这一路。
 	// 探测本身会导航到学生首页,所以仅在「被跳过」时做,避免白跑一趟。
 	if visible && res.ZhsSkipped {
@@ -638,14 +543,9 @@ func saveCollected(res *collectResult) (*Snapshot, error) {
 	if err := saveSnapshot(snap); err != nil {
 		return nil, err
 	}
-	// 顺带记下三路会话的最近结论:设置页显示登录状态时不必再跑一遍浏览器。
+	// 顺带记下两路会话的最近结论:设置页显示登录状态时不必再跑一遍浏览器。
 	// 走到这里乐学必然通了(全量扫描成功),可选数据源按本次是否取到记。
 	recordSource(sourceEclass, true, "")
-	if res.AitaOK {
-		recordSource(sourceAita, true, "")
-	} else {
-		recordSource(sourceAita, false, "会话失效,课程关闭时间沿用上次快照")
-	}
 	if res.ZhsSkipped {
 		recordSource(sourceZhs, false, res.ZhsWhy)
 	} else {

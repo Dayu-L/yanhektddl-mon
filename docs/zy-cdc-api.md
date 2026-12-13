@@ -221,14 +221,14 @@ zy-cdc /api/todos
 - `browser.go` / `keepalive.go` / `loginstate.go`:抓取与保温改用 `eclassWork`。
 - `eclass_http.go` / `settings.go`:纯 HTTP 采集(优先)+ 会话 cookie 持久化(DPAPI)+
   浏览器回落;`jsCollectEclass` 保留为浏览器路径。
-- `session_jar.go` / `aita_http.go`:两个平台共用一份加密 cookie 罐(含 SSO 层),
-  延河课堂课程表也改纯 HTTP;保温每 10 分钟纯 HTTP ping 两边,不再起浏览器。
+- `session_jar.go`:加密 cookie 罐(含 CAS/Keycloak 层);保温每 10 分钟纯 HTTP ping 一次,
+  不再起浏览器。
 
 - 扫描模式收敛为一个:`--deep` 开关、`/api/refresh` 的 `{"deep":true}`、
   `/api/status` 的 `deep` 字段、`Snapshot.DeepAt`、`needDeepScan`、`carryOverItems`
   与设置页的「深度扫描」按钮全部删除;每轮都全量抓、整体覆盖。
 
-实跑验证:`./yanhektddl.exe --fetch` → 延河课堂 16 门课、乐学 15 门课 59 条
+实跑验证:`./yanhektddl.exe --fetch` → 乐学 15 门课 59 条
 (作业 39 / 考试 19 / 问卷 1,已完成 29 + 14),与换端点前完全一致;报告里的链接
 形如 `https://zy-cdc.bit.edu.cn/en/course/22532/homework/9864/content`。
 

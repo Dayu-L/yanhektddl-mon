@@ -12,9 +12,6 @@ import (
 var TZ = time.FixedZone("CST", 8*3600)
 
 const (
-	portalURL = "https://aita.yanhekt.cn/education/?tenant_code=21#/home"
-	courseAPI = "https://aita.yanhekt.cn/personal/courseapi/vlabpassportapi/v1/account-profile/course?nowpage=1&per-page=100"
-
 	// 乐学(TronClass)已从 zy-eclass 迁到 zy-cdc 的 Next.js 前端。两个域名解析到
 	// 同一台机器、同一套 /api/*(响应逐字节相同),只有前端路由变了:
 	// 老前端是 /course/{zy}/learning-activity#/{id} 的 hash 路由,新前端是

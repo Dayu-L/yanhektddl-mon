@@ -118,10 +118,10 @@ func TestNormalizeTitle(t *testing.T) {
 	}
 }
 
-// 课程:旧快照没有 platform 字段时兜底为延河课堂;新数据保留自己的来源。
+// 课程:旧快照没有 platform 字段时兜底为乐学;新数据保留自己的来源。
 func TestNormalizeCourse(t *testing.T) {
-	if got := normalizeCourse(Course{ZyID: "22532", EndAt: 1}); got.Platform != platformAita {
-		t.Fatalf("旧快照课程应兜底为 %s,实际 %q", platformAita, got.Platform)
+	if got := normalizeCourse(Course{ZyID: "22532"}); got.Platform != platformEclass {
+		t.Fatalf("旧快照课程应兜底为 %s,实际 %q", platformEclass, got.Platform)
 	}
 	if got := normalizeCourse(Course{ZyID: "zhs:ai:1", Platform: platformZhs}); got.Platform != platformZhs {
 		t.Fatalf("已有来源不应被改写:%q", got.Platform)
@@ -195,7 +195,7 @@ func TestBuildReportLegacySnapshot(t *testing.T) {
 func TestCloseTablePlatform(t *testing.T) {
 	now := time.Now().In(TZ)
 	courses := []Course{
-		{ZyID: "22532", Title: "延河课", EndAt: now.Add(24 * time.Hour).Unix()},
+		{ZyID: "22532", Title: "乐学课", EndAt: now.Add(24 * time.Hour).Unix()},
 		{ZyID: "zhs:ai:1", Title: "智慧课", EndAt: now.Add(48 * time.Hour).Unix(), Platform: platformZhs},
 	}
 	rep := buildReport(courses, nil, nil, 3, nil)
@@ -206,7 +206,7 @@ func TestCloseTablePlatform(t *testing.T) {
 	for _, c := range rep.Closes {
 		got[c.Title] = c.Platform
 	}
-	if got["延河课"] != platformAita || got["智慧课"] != platformZhs {
+	if got["乐学课"] != platformEclass || got["智慧课"] != platformZhs {
 		t.Fatalf("平台标识不符:%v", got)
 	}
 }

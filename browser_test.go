@@ -34,7 +34,7 @@ func TestReopenSequence(t *testing.T) {
 	if err != nil {
 		t.Fatalf("headless 启动失败:%v", err)
 	}
-	out, err := s.eval("(" + jsCheckLogin + ")()")
+	out, err := s.eval("(" + jsTodosReady + ")()")
 	if err != nil {
 		s.close()
 		t.Fatalf("登录探测失败:%v", err)

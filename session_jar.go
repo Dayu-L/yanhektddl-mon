@@ -1,6 +1,6 @@
 package main
 
-// 会话凭据:按域名保存的 cookie 罐(乐学 + 延河课堂 + 它们背后的统一身份认证)。
+// 会话凭据:按域名保存的 cookie 罐(乐学 + 它背后的北理工统一身份认证)。
 //
 // 为什么值得单独做一层:
 //   - 两个平台的接口都是纯 HTTP JSON,凭据只有一个会话 cookie;
@@ -25,9 +25,10 @@ import (
 	"github.com/chromedp/chromedp"
 )
 
-// cookieScope 我们关心的域:乐学、延河课堂,以及两者的统一身份认证。
-// 统一身份认证的域名一旦换了,这里要跟着改(否则续期退化成要登录)。
-var cookieScope = []string{"bit.edu.cn", "yanhekt.cn"}
+// cookieScope 我们关心的域:乐学,以及它背后的北理工统一身份认证
+// (CAS 与 Keycloak 都在这个后缀下)。域名一旦换了这里要跟着改,
+// 否则会话过期后的纯 HTTP 静默续期会退化成要人工登录。
+var cookieScope = []string{"bit.edu.cn"}
 
 // storedCookie 落盘的 cookie。Expires=0 表示会话 cookie
 // (浏览器关掉就丢,我们存下来照样能在新进程里继续用)。

@@ -297,22 +297,6 @@ func itemFromActivity(zy, listKey string, x map[string]any) (Item, bool) {
 	return Item{Zy: zy, Kind: kind, ID: x["id"], Title: title, End: end, SC: sc, Desc: desc}, true
 }
 
-// mergeCourseTitles 用后者补齐前者缺的课程(同 zy 以已有标题为准)。
-func mergeCourseTitles(dst *[]Course, more []Course) {
-	have := map[string]bool{}
-	for _, c := range *dst {
-		have[c.ZyID] = true
-	}
-	for _, c := range more {
-		if c.ZyID != "" && !have[c.ZyID] {
-			have[c.ZyID] = true
-			*dst = append(*dst, c)
-		}
-	}
-}
-
-// ---------------------------------------------------------------- 采集入口
-
 // collectEclass 采集乐学的一整轮数据(逐门课扫作业/考试/问卷):
 //
 //   - cookie 罐里有可用的乐学会话 -> 纯 HTTP 并发抓,**不启动浏览器**;

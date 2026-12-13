@@ -56,7 +56,7 @@ const (
 	zhsTaskTopic    = 3
 )
 
-// Item.Kind 取值。与延河课堂的 homework/exam 分开,便于报告里区分来源,
+// Item.Kind 取值。与乐学的 homework/exam 分开,便于报告里区分来源,
 // 中文名见 report.go 的 kindNames。
 const (
 	kindAIHomework = "ai_homework"
@@ -65,11 +65,11 @@ const (
 )
 
 // zhsZYPrefix 智慧树课程在快照里的 zy 前缀。
-// 延河课堂用数字 zhiyuan_id,这里加前缀避免两套课程 id 撞车(忽略清单的
+// 乐学用数字 course_id,这里加前缀避免两套课程 id 撞车(忽略清单的
 // key 是 "zy#任务id",撞车会导致误忽略)。
 const zhsZYPrefix = "zhs:ai:"
 
-// errZhsNotLoggedIn 智慧树未登录(或签名 SDK 未加载):调用方跳过本平台,不影响延河。
+// errZhsNotLoggedIn 智慧树未登录(或签名 SDK 未加载):调用方跳过本平台,不影响乐学。
 var errZhsNotLoggedIn = errors.New("智慧树未登录")
 
 // ---------------------------------------------------------------- 签名参数
@@ -142,7 +142,7 @@ type zhsTask struct {
 // ---------------------------------------------------------------- 映射(纯函数,便于单测)
 
 // zhsCourseToCourse 课程 -> 快照里的 Course。
-// 智慧课程也带课程关闭时间(endTime),与延河课堂一样进「课程开放截止时间」表,
+// 智慧课程也带课程关闭时间(endTime),进「课程开放截止时间」表,
 // 靠 Platform 列区分来源。
 func zhsCourseToCourse(c zhsCourse) Course {
 	return Course{
@@ -394,7 +394,7 @@ func evalZhsAITasks(s *browserSession, courseID string, lists [][2]int) (map[str
 //
 // 全程「尽力而为」:未登录直接返回 errZhsNotLoggedIn(由调用方弹登录);
 // 某个子源接口异常只记日志、另一个照抓 —— 不能因为一个子源拖死整个智慧树。
-// 注意:本函数会把浏览器导航到智慧树域,应在延河课堂/locate 各阶段之后调用。
+// 注意:本函数会把浏览器导航到智慧树域,应在乐学采集之后调用。
 func collectZhihuishu(s *browserSession) ([]Course, []Item, error) {
 	// 全程停在智慧课程域(ai-smart-course-student-pro):
 	//   · 它的 SPA 不会像学生首页那样被弹到 passport 登录页(实测学生首页加载后

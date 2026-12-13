@@ -18,13 +18,13 @@ type Course struct {
 	ZyID    string `json:"zyId"`
 	EndAt   int64  `json:"endAt"`
 	Term    string `json:"term"`
-	// Platform 课程来源:延河课堂 / 智慧树(旧快照没有该字段,归一时兜底为延河课堂)
+	// Platform 课程来源:乐学 / 智慧树(旧快照没有该字段,归一时兜底为乐学)
 	Platform string `json:"platform,omitempty"`
 }
 
 type Item struct {
 	Zy    string      `json:"zy"`
-	Kind  string      `json:"kind"` // homework / exam / questionnaire(延河);ai_homework / ai_exam / ai_topic(智慧树)
+	Kind  string      `json:"kind"` // homework / exam / questionnaire(乐学);ai_homework / ai_exam / ai_topic(智慧树)
 	ID    interface{} `json:"id"`
 	Title string      `json:"title"`
 	End   string      `json:"end"`
@@ -32,7 +32,7 @@ type Item struct {
 	Desc  string      `json:"desc"`
 	// 以下两个字段在采集出口由 normalizeItem 统一填好(各平台一致):
 	Status string `json:"status,omitempty"` // 提交状态,归一后为 未完成/已完成/未知(normalize.go 统一填)
-	URL    string `json:"url,omitempty"`    // 任务跳转地址(空 = 按延河 eclass 规则拼接)
+	URL    string `json:"url,omitempty"`    // 任务跳转地址(空 = 按乐学 eclass 规则拼接)
 }
 
 type Snapshot struct {

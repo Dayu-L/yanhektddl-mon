@@ -24,7 +24,7 @@ func TestLoginStateRoundTrip(t *testing.T) {
 	})
 
 	recordSource(sourceEclass, true, "")
-	recordSource(sourceAita, false, "会话失效,课程关闭时间沿用上次快照")
+	recordSource(sourceZhs, false, "未登录或会话已失效")
 
 	src, ok := loginStatusSnapshot()["sources"].(map[string]sourceState)
 	if !ok {
@@ -33,11 +33,8 @@ func TestLoginStateRoundTrip(t *testing.T) {
 	if s := src[sourceEclass]; !s.OK || s.CheckedAt == "" {
 		t.Fatalf("乐学应记为已登录且带检查时间,实际 %+v", s)
 	}
-	if s := src[sourceAita]; s.OK || s.Why == "" {
-		t.Fatalf("延河课堂应记为未登录且带原因,实际 %+v", s)
-	}
-	if _, ok := src[sourceZhs]; ok {
-		t.Fatalf("没探测过的数据源不应出现在快照里")
+	if s := src[sourceZhs]; s.OK || s.Why == "" {
+		t.Fatalf("智慧树应记为未登录且带原因,实际 %+v", s)
 	}
 
 	// 落盘可见
@@ -51,8 +48,8 @@ func TestLoginStateRoundTrip(t *testing.T) {
 	if again[sourceEclass].CheckedAt != src[sourceEclass].CheckedAt {
 		t.Fatalf("重读后乐学的检查时间应一致")
 	}
-	if again[sourceAita].Why != "会话失效,课程关闭时间沿用上次快照" {
-		t.Fatalf("重读后延河课堂的原因应一致,实际 %q", again[sourceAita].Why)
+	if again[sourceZhs].Why != "未登录或会话已失效" {
+		t.Fatalf("重读后智慧树的原因应一致,实际 %q", again[sourceZhs].Why)
 	}
 }
 
@@ -101,7 +98,7 @@ func TestCheckLoginSourcesSmoke(t *testing.T) {
 		t.Skipf("本次探测未完成(环境限制):%s", msg)
 	}
 	src := loginStatusSnapshot()["sources"].(map[string]sourceState)
-	for _, k := range []string{sourceEclass, sourceAita, sourceZhs} {
+	for _, k := range []string{sourceEclass, sourceZhs} {
 		s, ok := src[k]
 		if !ok || s.CheckedAt == "" {
 			t.Fatalf("%s 应写入带时间的结论,实际 %+v", k, s)

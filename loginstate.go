@@ -19,7 +19,6 @@ import (
 
 const (
 	sourceEclass = "eclass" // 乐学 zy-cdc(必需)
-	sourceAita   = "aita"   // 延河课堂(可选:课程关闭时间)
 	sourceZhs    = "zhs"    // 智慧树在线学堂(可选:共享课 / 智慧课程)
 )
 
@@ -36,7 +35,7 @@ type loginStatusDoc struct {
 var (
 	loginStatusMu   sync.Mutex
 	loginStatusData *loginStatusDoc // 懒加载缓存(base 变化只在测试里发生)
-	loginCheckBusy  atomic.Bool     // 探测三路会话进行中
+	loginCheckBusy  atomic.Bool     // 探测各路会话进行中
 	loginSourceBusy atomic.Bool     // 单源登录窗口等待中
 	loginSourceKey  string          // 正在登录的数据源(仅 loginStatusMu 下读写)
 	loginMsg        string          // 给设置页的提示(仅 loginStatusMu 下读写)
@@ -49,8 +48,6 @@ func sourceName(key string) string {
 	switch key {
 	case sourceEclass:
 		return "乐学"
-	case sourceAita:
-		return "延河课堂"
 	case sourceZhs:
 		return "智慧树"
 	}
@@ -59,7 +56,7 @@ func sourceName(key string) string {
 
 func isKnownSource(key string) bool {
 	switch key {
-	case sourceEclass, sourceAita, sourceZhs:
+	case sourceEclass, sourceZhs:
 		return true
 	}
 	return false
@@ -200,7 +197,7 @@ func startSourceLogin(key string) (bool, string) {
 // loginSourceRunning 是否有单源登录窗口在等待用户输入。
 func loginSourceRunning() bool { return loginSourceBusy.Load() }
 
-// checkLoginSources 真起一次 headless Edge,依次探测乐学 / 延河课堂 / 智慧树。
+// checkLoginSources 真起一次 headless Edge,依次探测乐学 / 智慧树。
 // 全程不开可见窗口、不打断用户:返回给设置页的提示(空 = 正常完成)。
 func checkLoginSources() string {
 	// 与刷新/登录向导/保温 ping 抢同一个 profile:抢不到就直接告诉用户,
@@ -212,7 +209,7 @@ func checkLoginSources() string {
 
 	s, err := openBrowser(false)
 	if err != nil {
-		for _, k := range []string{sourceEclass, sourceAita, sourceZhs} {
+		for _, k := range []string{sourceEclass, sourceZhs} {
 			recordSource(k, false, "浏览器启动失败")
 		}
 		return "浏览器启动失败:" + err.Error()
@@ -237,28 +234,6 @@ func checkLoginSources() string {
 		}
 	} else {
 		recordSource(sourceEclass, false, "探测失败(网络或接口异常)")
-	}
-
-	// ---- 延河课堂(可选)----
-	if probeAita(s) {
-		recordSource(sourceAita, true, "")
-	} else {
-		// 会话失效:开了自动登录就把账号密码填好(图形验证码仍要人点),
-		// 至少不用重新敲账号密码
-		ok, prefilled, why := autoLoginAita(s)
-		switch {
-		case ok:
-			logger.Printf("[检查] 延河课堂已自动登录")
-			recordSource(sourceAita, true, "")
-		case prefilled:
-			recordSource(sourceAita, false, "账号密码已填好在登录页,补图形验证码即可")
-		default:
-			msg := "未登录或会话已失效,课程关闭时间沿用上次快照"
-			if why != "" {
-				msg = "未登录(" + why + "),课程关闭时间沿用上次快照"
-			}
-			recordSource(sourceAita, false, msg)
-		}
 	}
 
 	// ---- 智慧树(可选)----
@@ -291,8 +266,6 @@ func runSourceLogin(key string) (needRefresh bool) {
 	switch key {
 	case sourceEclass:
 		ok = waitLoginEclass(s, loginWait)
-	case sourceAita:
-		ok = waitLoginAita(s, aitaLoginTO)
 	case sourceZhs:
 		ok = waitLoginZhihuishu(s, zhsLoginTO)
 	}

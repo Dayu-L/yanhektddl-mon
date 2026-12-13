@@ -144,25 +144,6 @@ func TestItemFromActivity(t *testing.T) {
 }
 
 // 深扫不再依赖延河课堂的课程表:待办里的课程与 my-courses 的课程要合并去重。
-func TestMergeCourseTitles(t *testing.T) {
-	got := []Course{{ZyID: "22532", Title: "来自待办"}}
-	mergeCourseTitles(&got, []Course{
-		{ZyID: "22532", Title: "来自 my-courses"},
-		{ZyID: "22757", Title: "只有课表里有"},
-		{ZyID: "", Title: "空号"},
-	})
-	if len(got) != 2 {
-		t.Fatalf("应合并成 2 门课,实际 %+v", got)
-	}
-	if got[0].Title != "来自待办" {
-		t.Fatalf("已有标题不应被覆盖:%+v", got[0])
-	}
-	if got[1].ZyID != "22757" {
-		t.Fatalf("缺的课程应补上:%+v", got[1])
-	}
-}
-
-// 会话失效与网络错误要分开:只有前者该丢掉保存的 cookie。
 func TestEclassNotLoggedInDetection(t *testing.T) {
 	cases := []struct {
 		name   string
