@@ -6,7 +6,9 @@
    返回**逐字节相同**的响应,连 DNS 都指向同一台机器。
 2. 因此"哪个站抓取更快"这个问题本身不成立 —— **快的不是域名,是端点**。两个域名都支持下面
    新用的那批端点,现在就能在老站上先换端点、收益完全一样。
-3. 用新端点(方案 C+)后,深扫从 **86 请求 / 751 KB / 3.9–5.0 s** 降到
+3. 有了会话 cookie **深扫完全不用开浏览器**:Go 里 61 个请求并发打,1.6–2.0 秒,
+   与浏览器里取到的数据逐字节相同(见第 5 节)。
+4. 用新端点(方案 C+)后,深扫从 **86 请求 / 751 KB / 3.9–5.0 s** 降到
    **61 请求 / 275 KB / 1.7–2.0 s**;快路径能砍掉逐条详情(`/api/todos` 1 请求 2.7 KB 已含
    全部待办与课程名)。再加上"用轻量文档当代替页面",前端启动成本从 3–8 s 降到 ~80 ms。
 
@@ -123,7 +125,51 @@ C+ 只用多 38 KB 就换回考试描述,推荐它。
 - 学校是否保留 zy-eclass 并行期:目前两个域名指向同一台机器、同一份数据,切换无风险;
   若真要回退,只改 `config.go` 的 `eclassBase` + `normalize.go` 的 `eclassURL` 两处。
 
-## 5. 新前端任务详情路由(实测)
+## 5. 纯 HTTP 采集：深扫不必开浏览器（实测）
+
+结论：**能，而且只差一个 cookie。** 深扫可以完全脱离浏览器，在 Go 里用 `net/http`
+并发打完 61 个请求。
+
+### 凭据边界
+
+| 问题 | 实测结论 |
+|---|---|
+| 需要哪些 cookie | **只要 `session` 一个**（HttpOnly，域 `zy-cdc.bit.edu.cn`，约 24 小时） |
+| 需要浏览器 UA / Referer 吗 | 不需要。带 Go 默认 UA、不带 Referer 也能取到全量数据 |
+| 取回的数据一致吗 | 一致。61 请求 / 274,924 字节、59 条任务，与浏览器内 fetch 逐字节相同 |
+| session 过期后能纯 HTTP 续期吗 | **不能**。无 `session` 时链路是 `/api` → `zy-identity`(Keycloak CAS) → `sso.bit.edu.cn`，最终拿回登录页 HTML(200, 32,942 B) —— Keycloak 的 SSO cookie 是会话级的，浏览器关掉就没了；那段登录要在页面里做 JS 加密 + 风控参数，纯 HTTP 复刻不了 |
+
+所以设计成：cookie 有效 → 纯 HTTP；失效 → 回落到浏览器会话（那里有自动登录/登录向导），
+成功后再把新 cookie 存回来。
+
+### 成本对比（同一台机器、同一份数据）
+
+| 路径 | 请求 | 字节 | 墙钟 |
+|---|---|---|---|
+| 浏览器内深扫（起 Edge 后，JS 6 路课程并发） | 61 | 274,924 | 2.1 s |
+| Edge 启动 + 导航到工作页 | — | — | 约 1.3 s |
+| **纯 Go 深扫，workers=16** | 61 | 274,924 | 1.6–2.0 s（偶发 4.8 s 抖动，服务端时延主导） |
+| 纯 Go 快路径 `/api/todos` | 1 | 2,658 | 0.16 s |
+| 纯 Go 快路径 + 9 条详情（补描述/提交数） | 10 | 约 50 KB | 0.5–0.8 s |
+
+并发扫描的收益集中在 8→16：workers 4 约 2.4 s、8 约 2.1 s、16 约 1.1–1.2 s（46 请求基准）、
+32 再快约 10%，但服务端抖动比这点差距更大，所以取 16。
+
+### 实现（`eclass_http.go`）
+
+- `eclassClient`：`net/http` + 只带 `session`；`CheckRedirect` 停在第一跳 302，
+  把「302/401/200 但 content-type 非 json」统一判成 `errEclassNotLoggedIn`，
+  网络错误则是另一类（不该丢 cookie）。
+- 会话 cookie 存进 `settings.json` 的 `eclass_cookie_enc`（DPAPI 加密，与密码同法），
+  进程内再缓存一份明文；`storeEclassCookie` / `forgetEclassCookie` 会同步内存设置副本，
+  避免设置页保存时把它覆盖掉。
+- 深扫 = 每课 4 个端点 + 快路径 `/api/todos`；课程表取 `/api/my-courses`，
+  **不再依赖延河课堂的课程列表**（延河会话过期也能扫全）。
+- 落地顺序：`collectEclass` 先试纯 HTTP，`errEclassNotLoggedIn` 才回落浏览器；
+  浏览器成功即 `eclassCookieFromBrowser`（CDP `Network.getCookies`）存回 cookie。
+- 保温（每 10 分钟）也改成先纯 HTTP 探一次，通了就不起 Edge。
+
+## 6. 新前端任务详情路由(实测)
 
 老前端的 `/course/{zy}/learning-activity#/{id}`、`#/exam/{id}` 已随迁移失效(新站 404)。
 当前可用路由(逐个打开核对过标题):
@@ -140,19 +186,21 @@ C+ 只用多 38 KB 就换回考试描述,推荐它。
 `{lang}` 只能是 `en`:该部署的前端中间件只把 `en` 当语言前缀,`/zh-CN`、`/zh`、`/zh-TW`
 都被当成路径段,会被改写成 `/en/zh-CN/...` 然后 404。
 
-## 6. 已落地
+## 7. 已落地
 
 - `config.go`:`eclassBase` → `https://zy-cdc.bit.edu.cn`,`eclassHome` → `/{lang}/login`
   (登录向导用),新增 `eclassWork = /api/user` 作为抓取前的工作页。
 - `js.go`:`jsCollectEclass` 改方案 C+(不再有任何逐条详情请求)。
 - `normalize.go`:`eclassURL` 按上表拼跳转地址。
 - `browser.go` / `keepalive.go` / `loginstate.go`:抓取与保温改用 `eclassWork`。
+- `eclass_http.go` / `settings.go`:纯 HTTP 采集(优先)+ 会话 cookie 持久化(DPAPI)+
+  浏览器回落;`jsCollectEclass` 保留为浏览器路径。
 
 实跑验证:`./yanhektddl.exe --fetch --deep` → 快路径 9 条,深扫 15 门课 59 条
 (作业 39 / 考试 19 / 问卷 1,已完成 29 + 14),与换端点前完全一致;报告里的链接
 形如 `https://zy-cdc.bit.edu.cn/en/course/22532/homework/9864/content`。
 
-## 7. 复现方法
+## 8. 复现方法
 
 ```powershell
 # 1) 人工登录一次(会弹出可见 Edge,用的是程序自己的 browser_profile)

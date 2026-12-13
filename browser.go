@@ -453,79 +453,20 @@ func tryCollect(s *browserSession, deep bool) (*collectResult, error) {
 		fmt.Printf(">> 延河课堂:共 %d 门课\n", len(courses))
 	}
 
-	// ---- 阶段 2:eclass 待办(快路径) ----
-	// 落地页用 /api/user(JSON、受鉴权保护)而不是前端首页:导航约 80ms,
-	// 会话失效时这一跳同样会触发 CAS 静默续期。
-	if err := s.navigate(eclassWork, 0); err != nil {
+	// ---- 阶段 2/3:乐学待办(快路径)+ 深度扫描(可选) ----
+	// 有保存的会话 cookie 时完全不起浏览器(纯 HTTP 并发抓,深扫约 1 秒);
+	// 没有或已失效才回落‰浏览器会话,成功后把 cookie 存下来。
+	ec, err := collectEclass(s, deep)
+	if err != nil {
+		if errors.Is(err, errNotLoggedIn) {
+			return nil, errNotLoggedIn
+		}
 		return nil, err
 	}
-	var todos struct {
-		OK      bool   `json:"ok"`
-		Items   []Item `json:"items"`
-		Courses []struct {
-			ZyID  string `json:"zyId"`
-			Title string `json:"title"`
-		} `json:"courses"`
-	}
-	// 会话过期时此导航触发 CAS 静默续期(重定向链),轮询窗口要盖住它
-	ready := false
-	deadline := time.Now().Add(todosWaitTO)
-	for time.Now().Before(deadline) {
-		out, err := s.eval("(" + jsFetchTodos + ")()")
-		if err == nil && json.Unmarshal([]byte(out), &todos) == nil && todos.OK {
-			ready = true
-			break
-		}
-		time.Sleep(700 * time.Millisecond)
-	}
-	if !ready {
-		return nil, errNotLoggedIn
-	}
-	// 待办里可能出现快照没有的新课程(半途选课):补进课程列表
-	have := map[string]bool{}
-	for _, c := range courses {
-		have[c.ZyID] = true
-	}
-	for _, c := range todos.Courses {
-		if c.ZyID != "" && !have[c.ZyID] {
-			courses = append(courses, Course{Title: c.Title, ZyID: c.ZyID})
-		}
-	}
-	items := todos.Items
-	submitted := map[string][]interface{}{}
-	fmt.Printf(">> 乐学待办(快路径):未提交任务 %d 条\n", len(items))
-
-	// ---- 阶段 3:深度扫描 ----
-	if deep {
-		var zyIDs []string
-		for _, c := range courses {
-			if c.ZyID != "" {
-				zyIDs = append(zyIDs, c.ZyID)
-			}
-		}
-		if len(zyIDs) > 0 {
-			zyJSON, _ := json.Marshal(zyIDs)
-			out, err := s.eval("(" + jsCollectEclass + ")(" + string(zyJSON) + ")")
-			if err != nil {
-				return nil, err
-			}
-			var ec struct {
-				Items          []Item                   `json:"items"`
-				SubmittedExams map[string][]interface{} `json:"submittedExams"`
-			}
-			if err := json.Unmarshal([]byte(out), &ec); err != nil {
-				return nil, err
-			}
-			if ec.Items != nil {
-				items = ec.Items
-			}
-			if ec.SubmittedExams != nil {
-				submitted = ec.SubmittedExams
-			}
-			fmt.Printf(">> 深度扫描:%d 门课,带截止时间的任务 %d 条\n",
-				len(zyIDs), len(items))
-		}
-	}
+	// 乐学这边的课程(含待办里新出现的半途选课)补进课程表
+	mergeCourseTitles(&courses, ec.Courses)
+	items := ec.Items
+	submitted := ec.Submitted
 
 	// ---- 阶段 4:智慧树(在线学堂)共享课 + 智慧课程 ----
 	// 放在最后:它会把浏览器导航到智慧树域,不能影响上面的 eclass 抓取。

@@ -12,6 +12,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -88,6 +89,19 @@ func startKeepAlive() {
 // 返回 (会话活跃, 需要人工重登):needLogin=true 表示会话连 CAS 静默续期
 // 都救不回来;ok=false 且 needLogin=false 则是浏览器/网络层偶发故障。
 func pingEclass() (ok, needLogin bool) {
+	// 有保存的会话 cookie 就先纯 HTTP 探一下:通了就不用起浏览器
+	// (保温每 10 分钟一次,不起浏览器能省掉一整套 Edge 进程来回)。
+	if cookie := savedEclassCookie(); cookie != "" {
+		if _, err := newEclassClient(cookie).getJSON("/api/todos?no-intercept=true"); err == nil {
+			return true, false
+		} else if errors.Is(err, errEclassNotLoggedIn) {
+			logger.Printf("[保温] 保存的乐学会话已失效")
+			forgetEclassCookie()
+		} else {
+			logger.Printf("[保温] 纯 HTTP 探测失败(%v),转浏览器轻量 ping", err)
+		}
+	}
+
 	s, err := openBrowser(false)
 	if err != nil {
 		logger.Printf("[保温] 浏览器启动失败(本轮跳过):%v", err)
@@ -104,6 +118,12 @@ func pingEclass() (ok, needLogin bool) {
 	if !ok && needLogin && autoLoginEclass(s, false) == autoLoginOK {
 		logger.Printf("[保温] 自动登录成功")
 		ok, needLogin = probeEclass(s)
+	}
+	// 浏览器这边确认可用:存下新 cookie,下一轮又不用起了
+	if ok {
+		if cookie, cerr := eclassCookieFromBrowser(s); cerr == nil {
+			storeEclassCookie(cookie)
+		}
 	}
 	return ok, needLogin
 }

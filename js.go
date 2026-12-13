@@ -51,6 +51,20 @@ const jsTodosReady = `async () => {
   } catch (e) { return JSON.stringify({ok: false}); }
 }`
 
+// 本人课程列表(深扫的课程号来源)。有了它,乐学的深扫不再依赖
+// 延河课堂那边的课程表 —— 延河会话过期时照样能扫全。
+const jsFetchMyCourses = `async () => {
+  try {
+    const r = await fetch('/api/my-courses', {credentials: 'include'});
+    if (!r.ok) return JSON.stringify({ok: false});
+    const ct = r.headers.get('content-type') || '';
+    if (ct.indexOf('json') < 0) return JSON.stringify({ok: false});
+    const j = await r.json();
+    const courses = (j.courses || []).map(c => ({zyId: String(c.id), title: c.name || ''}));
+    return JSON.stringify({ok: true, courses: courses});
+  } catch (e) { return JSON.stringify({ok: false}); }
+}`
+
 // [快路径] 乐学聚合待办(在乐学域内执行)。
 // /api/todos 一次返回全部课程"未提交且未过期"的任务,字段齐全
 // (course_id 即延河课堂 zhiyuan_id);再一轮并行 fetch 补作业详情

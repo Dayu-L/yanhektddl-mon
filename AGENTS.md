@@ -10,6 +10,7 @@
 yanhektddl-mon/
 ├─ main.go               # 入口:参数分发;go:embed web/ 页面
 ├─ browser.go / js.go    # 抓取:chromedp 驱动系统 Edge;平台接口 JS 片段
+├─ eclass_http.go        # 乐学纯 HTTP 采集(深扫不开浏览器)+ 会话 cookie 持久化
 ├─ zhihuishu.go          # 智慧树:secretStr 加密、登录探测、智慧课程(作业/考试/话题讨论)
 ├─ zhihuishu_share.go    # 智慧树共享课:recruitId 编码、Go 侧 HTTP、网关预热
 ├─ normalize.go          # 数据归一:三路来源的 end/id/kind/status/url 抹平成同一套
@@ -135,6 +136,11 @@ gh release upload v0.4.1 dist\yanhektddl-setup-0.4.1.exe -R Dayu-L/yanhektddl-mo
 后台流程(刷新 / 定时巡检 / 保温 ping)**不得**自己弹登录窗口:会话失效只记状态并把
 `login_required` 置真,登录一律由用户主动触发(设置页单源登录 / 登录向导 / `--fetch`)。
 `collectSnapshotMode` 的 `autoLogin` 参数就是这条边界。
+
+乐学采集优先走纯 HTTP(`eclass_http.go`):`settings.json` 里的 `eclass_cookie_enc`
+是一个 DPAPI 加密的 `session` cookie,有效期内深扫 61 个请求并发打、约 2 秒且**不起浏览器**;
+失效(302/登录页 HTML)才回落到浏览器会话,成功后自动把新 cookie 存回去。改动这条链路时注意:
+「会话失效」和「网络错误」必须分开判(`isEclassAuthFailure`),只有前者才能清 cookie。
 
 新增数据源时同步 `loginstate.go`:`recordSource` 记一份最近结论,设置页的登录状态与
 「检查登录状态」才会覆盖到它(键名在 `sourceXxx` 常量里加)。

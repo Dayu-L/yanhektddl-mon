@@ -34,6 +34,11 @@ type Settings struct {
 	AutoLogin   bool   `json:"auto_login"`
 	SchoolSid   string `json:"school_sid,omitempty"`
 	PasswordEnc string `json:"password_enc,omitempty"`
+
+	// EclassCookieEnc 乐学会话 cookie(DPAPI 加密)。有它就能不起浏览器直接抓:
+	// 深扫 61 个请求并发打约 1 秒,而走浏览器要 3.4 秒。有效期约 24 小时,
+	// 失效后回落到浏览器会话,登录成功再写回来。
+	EclassCookieEnc string `json:"eclass_cookie_enc,omitempty"`
 }
 
 // SettingsView 给前端的只读视图:不包含任何密文,只告知「有没有存密码」。
@@ -162,6 +167,15 @@ func currentSettings() Settings {
 	settingsMu.Lock()
 	defer settingsMu.Unlock()
 	return *settingsData
+}
+
+// replaceSettingsCache 把内存里的设置副本换成 s。
+// writeSettings 只落盘不改内存,会话 cookie 这类「程序自己改的设置」要用它同步,
+// 否则设置页下一次保存会拿着旧副本把新值覆盖掉。
+func replaceSettingsCache(s Settings) {
+	settingsMu.Lock()
+	settingsData = &s
+	settingsMu.Unlock()
 }
 
 // writeSettings 原子写入(先写临时文件再改名);程序目录不可写时回退到
