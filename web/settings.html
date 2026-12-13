@@ -464,7 +464,8 @@ function syncCredState() {
   credRow.classList.toggle('off', !on);
   sidEl.disabled = !on;
   pwdEl.disabled = !on;
-  testAutoBtn.disabled = !on;
+  // 「立即测试」不随开关禁用:刚填完凭据就来点它是最自然的动作,
+  // 开关没开会由 handler 自动打开(并写明),不让按钮变成哑的。
 }
 
 autoLoginEl.addEventListener('change', syncCredState);
@@ -503,7 +504,14 @@ async function postSettings() {
 testAutoBtn.addEventListener('click', async () => {
   // 「立即测试」读的是**已保存**的设置,表格里刚勾的开关、刚敲的密码不算数。
   // 所以先把当前表单存一遍,否则会白报「自动登录还没开启」。
-  autoLoginMsg.textContent = '正在保存设置并试登一次,最长约 30 秒…';
+  // 开关没开时顺手打开:点这个按钮的意图就是"测一下能不能自动登录"。
+  if (!autoLoginEl.checked) {
+    autoLoginEl.checked = true;
+    syncCredState();
+    autoLoginMsg.textContent = '已打开自动登录开关,正在保存设置并试登一次,最长约 30 秒…';
+  } else {
+    autoLoginMsg.textContent = '正在保存设置并试登一次,最长约 30 秒…';
+  }
   testAutoBtn.disabled = true;
   try {
     const saved = await postSettings();
@@ -521,7 +529,7 @@ testAutoBtn.addEventListener('click', async () => {
   } catch (e) {
     autoLoginMsg.textContent = '✗ 无法连接本地服务,请关闭窗口后重新打开程序。';
   }
-  testAutoBtn.disabled = !autoLoginEl.checked;
+  testAutoBtn.disabled = false;
 });
 
 async function load() {

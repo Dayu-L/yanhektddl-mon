@@ -211,3 +211,82 @@ func TestLoginCredsUIE2E(t *testing.T) {
 		t.Fatalf("保存的凭据应能解出来,实际 (%q,%q,%v)", sid, pwd, ok)
 	}
 }
+
+// 「立即测试」必须先落盘再试登:表单里刚敲的学号密码没点保存也要算数,
+// 否则会白报「还没保存学号」(设置页读的是磁盘上的配置)。
+// 用例把 /api/autologin 打桩,避免真的拿假密码去撞学校认证。
+func TestAutoLoginTestSavesFirstUIE2E(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short 模式跳过浏览器用例")
+	}
+	withTempSettings(t)
+	if err := writeSettings(defaultSettings()); err != nil {
+		t.Fatalf("写初始设置失败:%v", err)
+	}
+	srv := httptest.NewServer(newMux())
+	defer srv.Close()
+
+	s, err := openBrowser(false)
+	if err != nil {
+		t.Skipf("无法启动测试浏览器:%v", err)
+	}
+	defer s.close()
+	if err := s.navigate(srv.URL+"/settings", 0); err != nil {
+		t.Fatalf("打开设置页失败:%v", err)
+	}
+
+	// 只填表单,不点「保存设置」,直接点「立即测试」;/api/autologin 换成桩
+	out := waitEval(t, s, `(async () => {
+		const orig = window.fetch;
+		window.__calls = [];
+		window.fetch = async (url, opt) => {
+			const u = String(url);
+			if (u.indexOf('/api/autologin') >= 0) {
+				window.__calls.push('autologin');
+				return new Response(JSON.stringify({ok: true, message: '测试桩'}),
+					{status: 200, headers: {'content-type': 'application/json'}});
+			}
+			if (u.indexOf('/api/settings') >= 0 && opt && opt.method === 'POST') {
+				window.__calls.push('settings');
+			}
+			return orig(url, opt);
+		};
+		// 故意先把开关关掉:点「立即测试」应自己打开它,而不是变成哑按钮
+		const box = document.getElementById('autoLogin');
+		if (box.checked) { box.checked = false; box.dispatchEvent(new Event('change')); }
+		document.getElementById('schoolSid').value = '1120231337';
+		document.getElementById('schoolPwd').value = 'pw-ui-test';
+		document.getElementById('testAutoLogin').click();
+		for (let i = 0; i < 100; i++) {
+			if (window.__calls.indexOf('autologin') >= 0) break;
+			await new Promise(r => setTimeout(r, 100));
+		}
+		return JSON.stringify({calls: window.__calls,
+			on: document.getElementById('autoLogin').checked,
+			msg: document.getElementById('autoLoginMsg').textContent});
+	})()`, 30*time.Second)
+
+	if !strings.Contains(out, `"settings","autologin"`) {
+		t.Fatalf("应先存设置再试登(顺序也要对),实际 %s", out)
+	}
+	// 开关关着时点一下也要能测(按钮不该是哑的),并且开关被自动打开
+	if !strings.Contains(out, `"on":true`) {
+		t.Fatalf("开关关着时点「立即测试」应自动打开,实际 %s", out)
+	}
+
+	// 进程视角:凭据真的落盘了
+	settingsOnce = sync.Once{}
+	cur := currentSettings()
+	if cur.SchoolSid != "1120231337" {
+		t.Fatalf("点「立即测试」应顺手把学号存下来,实际 %q", cur.SchoolSid)
+	}
+	if !cur.AutoLogin {
+		t.Fatal("点「立即测试」时应把自动登录开关一起存下来")
+	}
+	if cur.PasswordEnc == "" || strings.Contains(cur.PasswordEnc, "pw-ui-test") {
+		t.Fatalf("密码必须是密文,实际 %q", cur.PasswordEnc)
+	}
+	if sid, pwd, ok := autoLoginCreds(); !ok || sid != "1120231337" || pwd != "pw-ui-test" {
+		t.Fatalf("保存的凭据应能解出来,实际 (%q,%q,%v)", sid, pwd, ok)
+	}
+}
