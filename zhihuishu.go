@@ -222,18 +222,18 @@ func zhsItemFromTask(c zhsCourse, t zhsTask, queryStatus int) Item {
 }
 
 // zhsWantedLists 本次要拉哪些 (taskType, status) 组合。
-// 常态只拉待办侧;深扫再补「已完成/已结束」侧,与延河深扫的口径一致。
+// 全量扫描:作业/考试的待办侧与「已完成/已结束」侧都拉,与乐学侧口径一致。
 // 话题讨论只拉待办侧:已结束的讨论没有提交动作,是否完成由 isReply 判定。
-func zhsWantedLists(deep bool) [][2]int {
-	out := [][2]int{
+// zhsWantedLists 要拉的任务列表:未完成 + 已完成(作业/考试)+ 话题讨论。
+// 全量扫描是唯一模式,已完成那两组一直要 —— 否则速查页看不到已交/漏交。
+func zhsWantedLists() [][2]int {
+	return [][2]int{
 		{zhsTaskHomework, 0},
 		{zhsTaskExam, 0},
 		{zhsTaskTopic, 0},
+		{zhsTaskHomework, 1},
+		{zhsTaskExam, 1},
 	}
-	if deep {
-		out = append(out, [2]int{zhsTaskHomework, 1}, [2]int{zhsTaskExam, 1})
-	}
-	return out
 }
 
 // ---------------------------------------------------------------- 抓取流程
@@ -395,7 +395,7 @@ func evalZhsAITasks(s *browserSession, courseID string, lists [][2]int) (map[str
 // 全程「尽力而为」:未登录直接返回 errZhsNotLoggedIn(由调用方弹登录);
 // 某个子源接口异常只记日志、另一个照抓 —— 不能因为一个子源拖死整个智慧树。
 // 注意:本函数会把浏览器导航到智慧树域,应在延河课堂/locate 各阶段之后调用。
-func collectZhihuishu(s *browserSession, deep bool) ([]Course, []Item, error) {
+func collectZhihuishu(s *browserSession) ([]Course, []Item, error) {
 	// 全程停在智慧课程域(ai-smart-course-student-pro):
 	//   · 它的 SPA 不会像学生首页那样被弹到 passport 登录页(实测学生首页加载后
 	//     会跳孤,导致后续请求跨域失败);
@@ -408,7 +408,7 @@ func collectZhihuishu(s *browserSession, deep bool) ([]Course, []Item, error) {
 	var courses []Course
 	var items []Item
 
-	sc, si, err := collectZhsShare(s, deep)
+	sc, si, err := collectZhsShare(s)
 	switch {
 	case err == nil:
 		courses = append(courses, sc...)
@@ -419,7 +419,7 @@ func collectZhihuishu(s *browserSession, deep bool) ([]Course, []Item, error) {
 		logger.Printf("[智慧树] 共享课已跳过:%v", err)
 	}
 
-	ac, ai, err := collectZhsAI(s, deep)
+	ac, ai, err := collectZhsAI(s)
 	switch {
 	case err == nil:
 		courses = append(courses, ac...)
@@ -435,7 +435,7 @@ func collectZhihuishu(s *browserSession, deep bool) ([]Course, []Item, error) {
 
 // collectZhsAI 抓智慧课程(作业测试 / 考试 / 话题讨论)。
 // 调用方必须已把浏览器停到智慧课程域(见 collectZhihuishu)。
-func collectZhsAI(s *browserSession, deep bool) ([]Course, []Item, error) {
+func collectZhsAI(s *browserSession) ([]Course, []Item, error) {
 	secret, err := zhsSecret()
 	if err != nil {
 		return nil, nil, err
@@ -451,10 +451,10 @@ func collectZhsAI(s *browserSession, deep bool) ([]Course, []Item, error) {
 	// 任务接口靠页面主世界的 window.yxyz / window.labc 签名。这两个全局函数在
 	// 智慧课程域的 SPA 页上就已就位(实测首页与课程页都有),因此不需要逐课导航;
 	// 万一以后改版只在课程页注入,这里会回侉 no-sdk —— 再按需补一次深链跳转。
-	lists := zhsWantedLists(deep)
+	lists := zhsWantedLists()
 	var outCourses []Course
 	var outItems []Item
-	seen := map[string]bool{} // "zy#任务id" -> 已收录(深扫时两侧可能重合)
+	seen := map[string]bool{} // "zy#任务id" -> 已收录(待办侧与已完成侧可能重合)
 	for _, c := range courses {
 		if c.CourseID == "" {
 			continue

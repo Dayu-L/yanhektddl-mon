@@ -79,9 +79,10 @@ id, is_locked, is_student, prerequisites` —— 课程名课号都给了,不用
 | **C+** 同 C,考试端点换回 `/exams`(要描述) | 4 | 61 | 274,924 | 1.7–4.2 s(中位 ~1.9 s) |
 
 三者取到的任务条数**完全一样(59 条)**,已完成数也一样(作业 29、考试 14)。
-C+ 只用多 38 KB 就换回考试描述,推荐它。
+C+ 只用多 38 KB 就换回考试描述,因此**现行实现恒定用 C+**(全量扫描是唯一模式,
+浅扫/快路径已删除,下面这张表只作为历史对照保留)。
 
-快路径(近期待办):
+顺带记一下现场测过的"只取近期待办"的成本(已废弃,仅供对照):
 
 | 做法 | 请求 | 字节 | 墙钟 |
 |---|---|---|---|
@@ -89,8 +90,8 @@ C+ 只用多 38 KB 就换回考试描述,推荐它。
 | `/api/todos` + 9 条详情(现网做法) | 10 | 49,546 | 529–990 ms |
 | 逐课 `/api/courses/{id}/todos`(16 请求) | 16 | 13,813 | 0.7–2.7 s |
 
-详情只为拿 `user_submit_count` 与 `description`:提交状态可从待办语义(未提交且未过期)
-推出,描述若必须保留,建议改成"只对 `end_time` 临近 N 天的条目补详情",而不是全量补。
+详情只为拿 `user_submit_count` 与 `description`;改成 C+ 之后这些都在列表接口里,
+逐条详情请求不再需要。
 
 页面(需要先有同源文档才能 fetch):
 
@@ -105,18 +106,13 @@ C+ 只用多 38 KB 就换回考试描述,推荐它。
 却会走鉴权过滤器,会话失效时仍能完成静默续期 —— **"既当登录探针又当落地页"**,
 比现在导航到 SPA 首页省 1–8 秒。
 
-## 4. 迁移建议
+## 4. 迁移结论(已全部落地)
 
-1. **先换端点(与域名无关,老站立刻生效)**:深扫改 C+ ——
-   `/api/courses/{id}/homework-activities?page=1&page_size=100`、
-   `/questionnaire-list`、`/exams`、`/submitted-exams`,删掉逐条详情与
-   `activities`(页面/视频等噪音也没了)。`jsCollectEclass` 里那套全局 12 路信号量
-   随之可以去掉(只剩课程级并发)。
-2. **再换域名**:`eclassBase` 改 `https://zy-cdc.bit.edu.cn` 即可,其余不变。
-   `normalize.go` 的跳转拼接 `{base}/course/{zy}/learning-activity#/` 需要按新前端路由
-   核对一次(见下)。
-3. **快路径减负**:`/api/todos` 已经给了课程名课号,详情只在需要描述时按需补。
-4. **落地页换 `/api/user`**:省 1–8 秒,且不影响会话续期。
+1. **换端点**:每门课固定 4 个请求 —— `homework-activities` / `questionnaire-list` /
+   `exams` / `submitted-exams`,逐条详情与 `activities` 全部删掉(页面/视频噪音同时消失)。
+2. **换域名**:`eclassBase` = `https://zy-cdc.bit.edu.cn`,`eclassLang` = `en`。
+3. **落地页**:纯 HTTP 路径不需要页面;浏览器路径用 `/api/user`(80 ms 且受鉴权保护)。
+4. **扫描模式**:浅扫已删除,全量扫描是唯一模式(见 `AGENTS.md` 的"只有一种扫描模式")。
 
 ### 待确认
 
@@ -228,7 +224,11 @@ zy-cdc /api/todos
 - `session_jar.go` / `aita_http.go`:两个平台共用一份加密 cookie 罐(含 SSO 层),
   延河课堂课程表也改纯 HTTP;保温每 10 分钟纯 HTTP ping 两边,不再起浏览器。
 
-实跑验证:`./yanhektddl.exe --fetch --deep` → 快路径 9 条,深扫 15 门课 59 条
+- 扫描模式收敛为一个:`--deep` 开关、`/api/refresh` 的 `{"deep":true}`、
+  `/api/status` 的 `deep` 字段、`Snapshot.DeepAt`、`needDeepScan`、`carryOverItems`
+  与设置页的「深度扫描」按钮全部删除;每轮都全量抓、整体覆盖。
+
+实跑验证:`./yanhektddl.exe --fetch` → 延河课堂 16 门课、乐学 15 门课 59 条
 (作业 39 / 考试 19 / 问卷 1,已完成 29 + 14),与换端点前完全一致;报告里的链接
 形如 `https://zy-cdc.bit.edu.cn/en/course/22532/homework/9864/content`。
 

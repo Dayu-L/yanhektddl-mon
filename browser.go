@@ -382,7 +382,6 @@ type collectResult struct {
 	Courses    []Course
 	Items      []Item
 	Submitted  map[string][]interface{}
-	Deep       bool
 	AitaOK     bool   // 延河课堂课程列表本次是否取到(可选数据源)
 	ZhsSkipped bool   // 可选数据源「智慧树」本次被跳过(未登录/接口异常)
 	ZhsWhy     string // 跳过的原因,给设置页的登录状态用
@@ -434,14 +433,14 @@ func probeAita(s *browserSession) bool {
 	return false
 }
 
-// tryCollect 四阶段:
-//   阶段 1  延河课堂课程列表 —— 尽力而为,失败沿用缓存
-//   阶段 2  eclass 待办(快路径,/api/todos)—— 核心数据,必须成功
-//   阶段 3  深度扫描(可选)—— 逐课程并行扫,补齐已完成/已过期/问卷
-//   阶段 4  智慧树(共享课 + 智慧课程)的作业/考试/话题讨论 —— 增量数据源,失败只记日志
+// tryCollect 三阶段(只有一种扫描模式:全量):
+//
+//	阶段 1  延河课堂课程列表 —— 尽力而为,失败沿用缓存
+//	阶段 2  乐学:逐门课扫作业/考试/问卷 + 提交状态 —— 核心数据,必须成功
+//	阶段 3  智慧树(共享课 + 智慧课程)的作业/考试/话题讨论 —— 增量数据源,失败只记日志
 //
 // 未登录 -> errNotLoggedIn;成功 -> 结构化结果。
-func tryCollect(s *browserSession, deep bool) (*collectResult, error) {
+func tryCollect(s *browserSession) (*collectResult, error) {
 	// ---- 阶段 1:延河课堂(有 cookie 就先纯 HTTP,不起浏览器)----
 	courses, aitaOK := collectAita(s)
 	if !aitaOK {
@@ -453,10 +452,10 @@ func tryCollect(s *browserSession, deep bool) (*collectResult, error) {
 		fmt.Printf(">> 延河课堂:共 %d 门课\n", len(courses))
 	}
 
-	// ---- 阶段 2/3:乐学待办(快路径)+ 深度扫描(可选) ----
-	// 有保存的会话 cookie 时完全不起浏览器(纯 HTTP 并发抓,深扫约 1 秒);
-	// 没有或已失效才回落‰浏览器会话,成功后把 cookie 存下来。
-	ec, err := collectEclass(s, deep)
+	// ---- 阶段 2:乐学(全量)----
+	// 有会话 cookie 时完全不起浏览器(纯 HTTP 并发抓,约 1-2 秒);
+	// 没有或已失效才回落到浏览器会话,成功后把 cookie 存下来。
+	ec, err := collectEclass(s)
 	if err != nil {
 		if errors.Is(err, errNotLoggedIn) {
 			return nil, errNotLoggedIn
@@ -473,7 +472,7 @@ func tryCollect(s *browserSession, deep bool) (*collectResult, error) {
 	// 该平台未登录/接口异常都只跳过,不阻死延河课堂的主流程。
 	zhsSkipped := false
 	zhsWhy := ""
-	if ais, aiItems, zhsErr := collectZhihuishu(s, deep); zhsErr != nil {
+	if ais, aiItems, zhsErr := collectZhihuishu(s); zhsErr != nil {
 		logZhsSkip(zhsErr)
 		zhsSkipped = true
 		zhsWhy = zhsErr.Error()
@@ -483,7 +482,7 @@ func tryCollect(s *browserSession, deep bool) (*collectResult, error) {
 		fmt.Printf(">> 智慧树:%d 门课,任务 %d 条\n", len(ais), len(aiItems))
 	}
 	return &collectResult{Courses: courses, Items: items,
-		Submitted: submitted, Deep: deep, AitaOK: aitaOK,
+		Submitted: submitted, AitaOK: aitaOK,
 		ZhsSkipped: zhsSkipped, ZhsWhy: zhsWhy}, nil
 }
 
@@ -492,16 +491,15 @@ func tryCollect(s *browserSession, deep bool) (*collectResult, error) {
 // collectSnapshot 完整抓取一次并保存 ddl_data.json。
 // autoLogin=false 用在无人值守的场景(计划任务 --notify):会话失效时只返回错误,
 // 不弹登录窗——否则早上 9:00 会自己蹦出一个 Edge 窗口跳到统一身份认证页。
-func collectSnapshot(days int, visible, forceDeep, autoLogin bool) (*Snapshot, error) {
-	return collectSnapshotMode(visible, false, forceDeep, autoLogin)
+func collectSnapshot(days int, visible, autoLogin bool) (*Snapshot, error) {
+	return collectSnapshotMode(visible, false, autoLogin)
 }
 
 // collectSnapshotBackground 后台刷新专用:会话失效时只返回 errNotLoggedIn,
 // 不换成可见窗口等登录 —— 该不该登录交给设置页的单源登录决定,
 // 否则用户点一下刷新就会有个 Edge 窗口自己跳到统一身份认证页。
-// deep=true 强制深度扫描(设置页的「深度扫描」入口)。
-func collectSnapshotBackground(days int, deep bool) (*Snapshot, error) {
-	return collectSnapshotMode(false, false, deep, false)
+func collectSnapshotBackground(days int) (*Snapshot, error) {
+	return collectSnapshotMode(false, false, false)
 }
 
 // collectSnapshotForLogin 登录向导专用:直接以可见窗口进入“等用户登录”流程。
@@ -511,24 +509,10 @@ func collectSnapshotBackground(days int, deep bool) (*Snapshot, error) {
 // "chrome failed to start"(stderr 为空)。慢机器/杀软实时扫描时这个
 // 竞态窗口会放大,于是“开发机正常、别人电脑秒失败”。
 func collectSnapshotForLogin() (*Snapshot, error) {
-	return collectSnapshotMode(true, true, true, true)
+	return collectSnapshotMode(true, true, true)
 }
 
-// needDeepScan 今天还没有深度扫描过 -> 需要一次。
-// 深扫负责补齐快路径看不到的数据:已完成/已过期未提交/问卷/课程关闭时间。
-func needDeepScan() bool {
-	snap, err := loadSnapshot()
-	if err != nil || snap.DeepAt == "" {
-		return true
-	}
-	t, err := time.Parse(time.RFC3339, snap.DeepAt)
-	if err != nil {
-		return true
-	}
-	return t.In(TZ).Format("2006-01-02") != time.Now().In(TZ).Format("2006-01-02")
-}
-
-func collectSnapshotMode(visible, forceLogin, forceDeep, autoLogin bool) (*Snapshot, error) {
+func collectSnapshotMode(visible, forceLogin, autoLogin bool) (*Snapshot, error) {
 	s, err := openBrowser(visible)
 	if err != nil {
 		return nil, err
@@ -539,7 +523,6 @@ func collectSnapshotMode(visible, forceLogin, forceDeep, autoLogin bool) (*Snaps
 			s.close()
 		}
 	}()
-	deep := forceDeep || needDeepScan()
 
 	if forceLogin {
 		if !waitLoginEclass(s, loginWait) {
@@ -551,17 +534,17 @@ func collectSnapshotMode(visible, forceLogin, forceDeep, autoLogin bool) (*Snaps
 		if !ensureZhsLogin(s) {
 			fmt.Println(">> 已跳过智慧树:本次不抓取智慧课程")
 		}
-		res, err := tryCollect(s, deep)
+		res, err := tryCollect(s)
 		if err == errNotLoggedIn {
 			return nil, errors.New("登录后仍未获取到有效会话,请检查账号")
 		}
 		if err != nil {
 			return nil, err
 		}
-		return saveCollected(res, deep)
+		return saveCollected(res)
 	}
 
-	res, err := tryCollect(s, deep)
+	res, err := tryCollect(s)
 	if err == errNotLoggedIn { // 需要人工登录:后台刷新不弹窗,只上报
 		if !autoLogin {
 			return nil, errNotLoggedIn
@@ -571,7 +554,7 @@ func collectSnapshotMode(visible, forceLogin, forceDeep, autoLogin bool) (*Snaps
 		if autoLoginEclass(s, false) == autoLoginOK {
 			logger.Printf("[登录] 自动登录成功,继续抓取")
 			recordSource(sourceEclass, true, "")
-			res, err = tryCollect(s, deep)
+			res, err = tryCollect(s)
 		}
 		if err == errNotLoggedIn {
 			if !visible {
@@ -594,7 +577,7 @@ func collectSnapshotMode(visible, forceLogin, forceDeep, autoLogin bool) (*Snaps
 			if !ensureZhsLogin(s) {
 				fmt.Println(">> 已跳过智慧树:本次不抓取智慧课程")
 			}
-			res, err = tryCollect(s, deep)
+			res, err = tryCollect(s)
 			if err == errNotLoggedIn {
 				return nil, errors.New("登录后仍未获取到有效会话,请检查账号")
 			}
@@ -612,7 +595,7 @@ func collectSnapshotMode(visible, forceLogin, forceDeep, autoLogin bool) (*Snaps
 	if visible && res.ZhsSkipped {
 		if ensureZhsLogin(s) {
 			fmt.Println(">> 智慧树:登录成功,补抓共享课与智慧课程")
-			cs, its, zerr := collectZhihuishu(s, deep)
+			cs, its, zerr := collectZhihuishu(s)
 			if zerr != nil {
 				logZhsSkip(zerr)
 				res.ZhsWhy = zerr.Error()
@@ -629,37 +612,18 @@ func collectSnapshotMode(visible, forceLogin, forceDeep, autoLogin bool) (*Snaps
 	} else if !visible && res.ZhsSkipped {
 		fmt.Println(">> 提示:运行 --fetch --visible 可登录智慧树,补上智慧课程数据")
 	}
-	return saveCollected(res, deep)
+	return saveCollected(res)
 }
 
 // saveCollected 把抓取结果落盘成快照,供报告与速查页共用。
-// 深度扫描时刷新 deepAt;快路径保留上次 deepAt(每日首轮判断依据)。
-func saveCollected(res *collectResult, deep bool) (*Snapshot, error) {
-	var deepAt string
-	prev, _ := loadSnapshot() // 可能不存在(首次运行),下面按 nil 处理
-	if prev != nil {
-		deepAt = prev.DeepAt
-	}
-	if deep {
-		deepAt = time.Now().In(TZ).Format(time.RFC3339)
-	}
+// 只有一种扫描模式(全量),所以每一轮都整体覆盖:不存在「本轮没返回就沿用上一轮」
+// 的情况 —— 数据源本次没取到就是没取到,由 recordSource 在设置页如实显示。
+func saveCollected(res *collectResult) (*Snapshot, error) {
 	// 出口归一:快照文件本身只保留一种格式(时间北京时间、id 字符串、
 	// kind 规范值、status 显式),这样 --from-json 与外部脚本都不用再兼容。
 	items := make([]Item, 0, len(res.Items))
-	seen := make(map[string]bool, len(res.Items))
 	for _, it := range res.Items {
-		n := normalizeItem(it, res.Submitted)
-		items = append(items, n)
-		seen[itemKey(n)] = true
-	}
-	// 快路径(/api/todos)只会带回「还没做」的项:已完成、已过期、问卷这些
-	// 只有深度扫描才拿得到。这里用上一轮快照把它们补回来,否则点一次
-	// 「刷新数据」,速查页的已完成/已过期列表就整片消失。
-	if !deep && prev != nil {
-		if carried := carryOverItems(prev.Items, seen); len(carried) > 0 {
-			items = append(items, carried...)
-			logger.Printf("[快照] 保留上一轮 %d 条任务(快路径只覆盖近期待办)", len(carried))
-		}
+		items = append(items, normalizeItem(it, res.Submitted))
 	}
 	courses := make([]Course, len(res.Courses))
 	for i, c := range res.Courses {
@@ -667,7 +631,6 @@ func saveCollected(res *collectResult, deep bool) (*Snapshot, error) {
 	}
 	snap := &Snapshot{
 		FetchedAt:      time.Now().In(TZ).Format(time.RFC3339),
-		DeepAt:         deepAt,
 		Courses:        courses,
 		Items:          items,
 		SubmittedExams: res.Submitted,
@@ -676,7 +639,7 @@ func saveCollected(res *collectResult, deep bool) (*Snapshot, error) {
 		return nil, err
 	}
 	// 顺带记下三路会话的最近结论:设置页显示登录状态时不必再跑一遍浏览器。
-	// 走到这里乐学必然通了(/api/todos 成功),可选数据源按本次是否取到记。
+	// 走到这里乐学必然通了(全量扫描成功),可选数据源按本次是否取到记。
 	recordSource(sourceEclass, true, "")
 	if res.AitaOK {
 		recordSource(sourceAita, true, "")
@@ -689,25 +652,6 @@ func saveCollected(res *collectResult, deep bool) (*Snapshot, error) {
 		recordSource(sourceZhs, true, "")
 	}
 	return snap, nil
-}
-
-// itemKey 任务的稳定标识,与速查页「忽略」用的 key 同源(zy#id)。
-func itemKey(it Item) string { return it.Zy + "#" + idString(it.ID) }
-
-// carryOverItems 保留上一轮快照里本轮没返回的项。
-// 快路径(/api/todos)只覆盖近期待办:已完成、已过期、问卷以及远期任务都只有
-// 深度扫描才拿得到(实测 61 条 vs 9 条)。所以缺项一律沿用上一轮结论,等下一次
-// 深度扫描(每天首轮)再校准 —— 否则点一次「刷新数据」,远期任务和已完成列表
-// 会整片消失。
-func carryOverItems(prev []Item, seen map[string]bool) []Item {
-	var out []Item
-	for _, it := range prev {
-		if seen[itemKey(it)] {
-			continue // 本轮有更新结论,以本轮为准
-		}
-		out = append(out, it)
-	}
-	return out
 }
 
 // ---------------------------------------------------------------- 快照读写

@@ -36,7 +36,7 @@ type Settings struct {
 	PasswordEnc string `json:"password_enc,omitempty"`
 
 	// SessionCookiesEnc 两个平台(乐学 + 延河课堂,以及它们背后的统一身份认证)
-	// 的会话 cookie,DPAPI 加密后的 JSON。有它就能不起浏览器直接抓:乐学深扫
+	// 的会话 cookie,DPAPI 加密后的 JSON。有它就能不起浏览器直接抓:乐学整轮扫描
 	// 61 个请求并发打约 1-2 秒,走浏览器要 3.4 秒;CAS/Keycloak 的 cookie 也
 	// 一并存着,乐学会话过期时还能纯 HTTP 静默续期。详见 session_jar.go。
 	SessionCookiesEnc string `json:"session_cookies_enc,omitempty"`
@@ -83,9 +83,10 @@ func applyCredentials(old Settings, in Settings, plainPassword string, clear boo
 }
 
 var (
-	settingsMu   sync.Mutex
-	settingsData *Settings
-	settingsOnce sync.Once
+	settingsMu      sync.Mutex
+	settingsData    *Settings
+	settingsOnce    sync.Once
+	settingsWriteMu sync.Mutex
 )
 
 // checkTimeRE 24 小时制 HH:MM
@@ -182,6 +183,12 @@ func replaceSettingsCache(s Settings) {
 // writeSettings 原子写入(先写临时文件再改名);程序目录不可写时回退到
 // %LOCALAPPDATA%\YanhektDDL,保证便携版放在只读目录也能保存设置。
 func writeSettings(s Settings) error {
+	// 串行化:后台刷新(采集 http 客户端会顺手存会话 cookie)与设置页保存
+	// 可能同时走到这里,而落盘用的是固定的 .tmp 名字 —— 并发写会互相抢锁、
+	// 然后退化到 AppData 那个备用路径上。
+	settingsWriteMu.Lock()
+	defer settingsWriteMu.Unlock()
+
 	b, err := json.MarshalIndent(s, "", "  ")
 	if err != nil {
 		return err

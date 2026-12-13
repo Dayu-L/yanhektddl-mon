@@ -299,8 +299,8 @@ func captureCookiesFromBrowser(s *browserSession) error {
 		}
 		jar.putLocked(storedCookie{
 			Name: c.Name, Value: c.Value, Domain: c.Domain, Path: c.Path,
-			Expires:  exp,
-			Secure:   c.Secure, HTTPOnly: c.HTTPOnly,
+			Expires: exp,
+			Secure:  c.Secure, HTTPOnly: c.HTTPOnly,
 		})
 	}
 	jar.mu.Unlock()

@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNormalizeSettings(t *testing.T) {
@@ -52,6 +53,12 @@ func TestSettingsPageAndAPI(t *testing.T) {
 	if !strings.Contains(buf.String(), "自动检测") {
 		t.Fatalf("设置页内容异常")
 	}
+	// 只有一种扫描模式:设置页不该再有「深度扫描」入口
+	for _, gone := range []string{"深度扫描", "deepScan", "deepMsg"} {
+		if strings.Contains(buf.String(), gone) {
+			t.Fatalf("设置页不该再出现 %q(浅扫/深扫已合并为全量扫描)", gone)
+		}
+	}
 
 	resp2, err := http.Get(srv.URL + "/api/settings")
 	if err != nil {
@@ -74,5 +81,51 @@ func TestSettingsPageAndAPI(t *testing.T) {
 	defer resp3.Body.Close()
 	if resp3.StatusCode != http.StatusBadRequest {
 		t.Fatalf("非法时间应返回 400,实际 %d", resp3.StatusCode)
+	}
+}
+
+// 设置页 UI 回归:删掉「深度扫描」一节的脚本后,页面仍能正常渲染并保存。
+// 用真实浏览器跑,能挡住"删代码删出语法错误"这类只在浏览器里暴露的问题。
+func TestSettingsUIE2E(t *testing.T) {
+	if testing.Short() {
+		t.Skip("short 模式跳过浏览器用例")
+	}
+	withTempSettings(t)
+	srv := httptest.NewServer(newMux())
+	defer srv.Close()
+
+	s, err := openBrowser(false)
+	if err != nil {
+		t.Skipf("无法启动测试浏览器:%v", err)
+	}
+	defer s.close()
+	if err := s.navigate(srv.URL+"/settings", 0); err != nil {
+		t.Fatalf("打开设置页失败:%v", err)
+	}
+
+	// 页面脚本跑到能读到已有设置(说明没有语法错误/早期异常)
+	if out := waitEval(t, s, `(async () => {
+		const r = await fetch('/api/settings', {cache: 'no-store'});
+		const d = await r.json();
+		return document.getElementById('save') && d.check_time ? 'ok' : '';
+	})()`, 20*time.Second); out != "ok" {
+		t.Fatalf("设置页未就绪:%q", out)
+	}
+
+	// 浅扫/深扫合并后不该再有深度扫描入口
+	if out, _ := s.eval(`String(document.getElementById('deepScan') === null &&
+		document.getElementById('deepMsg') === null)`); out != "true" {
+		t.Fatalf("设置页仍有深度扫描入口:%q", out)
+	}
+
+	// 点保存应真的落到 /api/settings 并给出成功提示
+	if _, err := s.eval(`(() => { document.getElementById('save').click(); return 'ok'; })()`); err != nil {
+		t.Fatalf("点击保存失败:%v", err)
+	}
+	if out := waitEval(t, s, `(() => {
+		const m = document.getElementById('status');
+		return m && m.textContent.indexOf('已保存') >= 0 ? m.textContent : '';
+	})()`, 15*time.Second); !strings.Contains(out, "已保存") {
+		t.Fatalf("保存后未提示成功:%q", out)
 	}
 }

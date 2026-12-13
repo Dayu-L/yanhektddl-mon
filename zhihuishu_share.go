@@ -359,19 +359,16 @@ func (r zhsAPIResult) authFailed() bool {
 
 // collectZhsShare 抓共享课的作业与考试。
 // 全程走 Go 侧 HTTP(见 newZhsHTTP),不依赖浏览器当前停在哪个页面。
-func collectZhsShare(s *browserSession, deep bool) ([]Course, []Item, error) {
+func collectZhsShare(s *browserSession) ([]Course, []Item, error) {
 	h, err := newZhsHTTP(s)
 	if err != nil {
 		return nil, nil, err
 	}
 
-	// 1) 课程列表(进行中;深扫再补已完成 —— 已完成课程的作业一般也都交了)
-	statuses := []int{0}
-	if deep {
-		statuses = append(statuses, 1)
-	}
+	// 1) 课程列表:进行中 + 已完成(已完成课程的作业一般也都交了,但课程本身可能还有
+	//    未交的补交项,全量扫描把它们一并算进来)
 	var courses []zhsShareCourse
-	for _, st := range statuses {
+	for _, st := range []int{0, 1} {
 		secret, err := aesSecret(zhsShareCoursePayload(st), zhsSiteAESKey, zhsSiteAESIv)
 		if err != nil {
 			return nil, nil, err
@@ -399,11 +396,8 @@ func collectZhsShare(s *browserSession, deep bool) ([]Course, []Item, error) {
 		return nil, nil, err
 	}
 
-	// 3) 逐课拉作业与考试:常态只拉待办侧,深扫再补已完成侧
-	flags := []int{zhsFlagPending}
-	if deep {
-		flags = append(flags, zhsFlagFinished)
-	}
+	// 3) 逐课拉作业与考试:待办侧 + 已完成侧都要(漏交/已交都要进速查页)
+	flags := []int{zhsFlagPending, zhsFlagFinished}
 	var outCourses []Course
 	var outItems []Item
 	seen := map[string]bool{}

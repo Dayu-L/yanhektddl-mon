@@ -53,7 +53,6 @@ func main() {
 	notifyFlag := flag.Bool("notify", false, "发现临期/漏交任务时弹 Windows 通知")
 	visible := flag.Bool("visible", false, "以可见窗口运行浏览器(调试用)")
 	fetch := flag.Bool("fetch", false, "单次抓取并生成报告")
-	deepFlag := flag.Bool("deep", false, "强制深度扫描(默认每天首轮抓取时自动深扫)")
 	fromJSON := flag.String("from-json", "", "不联网,用数据快照生成报告(可选指定路径)")
 	installFlag := flag.Bool("install-task", false, "注册每天 9:00 巡检计划任务")
 	uninstallFlag := flag.Bool("uninstall-task", false, "删除巡检计划任务")
@@ -124,7 +123,7 @@ func main() {
 		utf8Console()
 		fmt.Printf("循环监控已启动:每 %d 分钟检查一次,Ctrl+C 退出。\n", *watch)
 		for {
-			fetchOnce(*days, *visible, *notifyFlag, *deepFlag)
+			fetchOnce(*days, *visible, *notifyFlag)
 			time.Sleep(time.Duration(*watch) * time.Minute)
 		}
 	}
@@ -136,7 +135,7 @@ func main() {
 		} else {
 			utf8Console()
 		}
-		if !fetchOnce(*days, *visible, *notifyFlag, *deepFlag) {
+		if !fetchOnce(*days, *visible, *notifyFlag) {
 			os.Exit(1)
 		}
 		return
@@ -153,9 +152,9 @@ func main() {
 }
 
 // fetchOnce 完整抓取一次并生成报告与通知;返回是否有临期/漏交事项
-func fetchOnce(days int, visible, withNotify, forceDeep bool) bool {
+func fetchOnce(days int, visible, withNotify bool) bool {
 	// 计划任务(--notify)无人值守:会话失效不弹登录窗,改为发通知请用户去设置页处理
-	snap, err := collectSnapshot(days, visible, forceDeep, !withNotify)
+	snap, err := collectSnapshot(days, visible, !withNotify)
 	if err != nil {
 		if withNotify && (errors.Is(err, errNotLoggedIn) || strings.Contains(err.Error(), "登录")) {
 			recordSource(sourceEclass, false, "会话已失效,需要重新登录(定时巡检未自动弹窗)")

@@ -176,23 +176,18 @@ func TestZhsItemFromTask(t *testing.T) {
 	}
 }
 
-// 常态只拉待办侧;深扫才补已完成/已结束侧(与延河深扫口径一致)。
+// 只有一种扫描模式:作业/考试的待办侧与已完成侧、话题讨论,5 组都要拉。
 func TestZhsWantedLists(t *testing.T) {
-	normal := zhsWantedLists(false)
-	if len(normal) != 3 {
-		t.Fatalf("常态应拉 3 组(作业/考试/话题的待办侧),实际 %d", len(normal))
+	lists := zhsWantedLists()
+	if len(lists) != 5 {
+		t.Fatalf("应拉 5 组,实际 %d", len(lists))
 	}
-	for _, l := range normal {
-		if l[1] != 0 {
-			t.Fatalf("常态不应拉已完成侧:%v", l)
+	want := []([2]int){{zhsTaskHomework, 0}, {zhsTaskExam, 0}, {zhsTaskTopic, 0},
+		{zhsTaskHomework, 1}, {zhsTaskExam, 1}}
+	for i := range want {
+		if lists[i] != want[i] {
+			t.Fatalf("第 %d 组应为 %v,实际 %v", i, want[i], lists[i])
 		}
-	}
-	deep := zhsWantedLists(true)
-	if len(deep) != 5 {
-		t.Fatalf("深扫应拉 5 组,实际 %d", len(deep))
-	}
-	if deep[3] != [2]int{zhsTaskHomework, 1} || deep[4] != [2]int{zhsTaskExam, 1} {
-		t.Fatalf("深扫补的两组应为 作业/考试 的已完成侧,实际 %v", deep[3:])
 	}
 }
 

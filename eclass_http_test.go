@@ -111,30 +111,6 @@ func mustURL(t *testing.T, s string) *url.URL {
 	return u
 }
 
-// /api/todos 的解析:课程名课号由待办自带,course_id 为 0 的条目要丢掉。
-func TestParseTodos(t *testing.T) {
-	raw := []byte(`{"todo_list":[
-	  {"course_id":22532,"course_name":"机械工程基础I","type":"homework","id":9865,
-	   "title":"作业B-8","end_time":"2027-01-03T15:59:00Z"},
-	  {"course_id":22532,"course_name":"机械工程基础I","type":"exam","id":1074,
-	   "title":"测试三","end_time":"2026-12-20T15:59:00Z"},
-	  {"course_id":0,"course_name":"","type":"homework","id":1,"title":"无课程","end_time":""}
-	]}`)
-	items, courses, err := parseTodos(raw)
-	if err != nil {
-		t.Fatalf("解析失败:%v", err)
-	}
-	if len(items) != 2 {
-		t.Fatalf("course_id=0 的条目应被丢弃,实际 %d 条", len(items))
-	}
-	if items[0].Zy != "22532" || items[0].Kind != "homework" || items[0].SC != -1 {
-		t.Fatalf("待办条目归一不符:%+v", items[0])
-	}
-	if len(courses) != 1 || courses[0].Title != "机械工程基础I" {
-		t.Fatalf("同一门课只应产生一条课程记录:%+v", courses)
-	}
-}
-
 // 列表条目 -> Item:作业带 user_submit_count 与 data.description;
 // 问卷没有 per-user 提交标志,保持 -1;考试描述取顶层 description;无截止时间的丢弃。
 func TestItemFromActivity(t *testing.T) {

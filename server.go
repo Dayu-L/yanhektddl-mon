@@ -31,14 +31,14 @@ type jrow struct {
 	Kind     string `json:"kind"`
 	Platform string `json:"platform"` // 乐学 / 智慧树
 	Title    string `json:"title"`
-	End    string `json:"end"`
-	Status string `json:"status"`
-	URL    string `json:"url"`
-	Done   bool   `json:"done"`
-	NoNeed bool   `json:"no_need"`
-	Desc   string `json:"desc"`
-	Key    string `json:"key"`  // 忽略标记用:zy#id
-	Auto   bool   `json:"auto"` // 已过期超 48 小时,自动忽略(不可手动恢复)
+	End      string `json:"end"`
+	Status   string `json:"status"`
+	URL      string `json:"url"`
+	Done     bool   `json:"done"`
+	NoNeed   bool   `json:"no_need"`
+	Desc     string `json:"desc"`
+	Key      string `json:"key"`  // 忽略标记用:zy#id
+	Auto     bool   `json:"auto"` // 已过期超 48 小时,自动忽略(不可手动恢复)
 }
 
 func jrows(rs []*Row) []jrow {
@@ -113,13 +113,12 @@ func marshalNoEscape(v interface{}) ([]byte, error) {
 var refreshState struct {
 	mu            sync.Mutex
 	running       bool
-	deep          bool // 正在跑的是深度扫描(设置页据此显示"深度扫描中")
 	loginRequired bool
 }
 
 // startRefresh 抢占刷新位并异步跑一次抓取。
 // 已有刷新/登录在跑时返回 false(不排队:同一 profile 同时只能有一个浏览器)。
-func startRefresh(days int, deep bool) bool {
+func startRefresh(days int) bool {
 	refreshState.mu.Lock()
 	if refreshState.running {
 		refreshState.mu.Unlock()
@@ -133,18 +132,16 @@ func startRefresh(days int, deep bool) bool {
 		return false
 	}
 	refreshState.running = true
-	refreshState.deep = deep
 	refreshState.mu.Unlock()
-	go runRefresh(days, deep)
+	go runRefresh(days)
 	return true
 }
 
 // runRefresh 执行一次抓取(调用方必须已置 refreshState.running)。
-func runRefresh(days int, deep bool) {
+func runRefresh(days int) {
 	defer func() {
 		refreshState.mu.Lock()
 		refreshState.running = false
-		refreshState.deep = false
 		refreshState.mu.Unlock()
 	}()
 
@@ -153,14 +150,10 @@ func runRefresh(days int, deep bool) {
 	profileMu.Lock()
 	defer profileMu.Unlock()
 
-	if deep {
-		logger.Printf("[刷新] 开始深度扫描(逐门课,补齐已完成/已过期/问卷)…")
-	} else {
-		logger.Printf("[刷新] 开始后台抓取…")
-	}
+	logger.Printf("[刷新] 开始抓取(逐门课,含已完成/已过期/问卷)…")
 	// 后台刷新（含开机首轮与定时巡检）不弹登录窗:会话失效就只标记状态，
 	// 由设置页的单源登录按钮决定要不要登录，避免窗口自己跳出来。
-	snap, err := collectSnapshotBackground(days, deep)
+	snap, err := collectSnapshotBackground(days)
 	if err != nil {
 		logger.Printf("[刷新] 抓取失败:%v", err)
 		needLogin := errors.Is(err, errNotLoggedIn) || strings.Contains(err.Error(), "登录")
@@ -172,7 +165,7 @@ func runRefresh(days int, deep bool) {
 	}
 	setLoginRequired(false)
 	writeReportsFromSnapshot(snap, days)
-	logger.Printf("[刷新] 完成(deep=%v):%d 门课 %d 条任务", deep, len(snap.Courses), len(snap.Items))
+	logger.Printf("[刷新] 完成:%d 门课 %d 条任务", len(snap.Courses), len(snap.Items))
 }
 
 // refreshDays 速查页/登录后的报告口径:与 /api/refresh 一致
@@ -240,7 +233,6 @@ func newMux() http.Handler {
 		sendJSON(w, 200, map[string]any{
 			"app":            appMarker, // 身份标记:占用同一端口的别的程序(如旧 Python 版)没有它
 			"running":        refreshRunning(),
-			"deep":           refreshRunningDeep(),
 			"login_required": loginRequired(),
 		})
 	})
@@ -369,22 +361,17 @@ func newMux() http.Handler {
 		logger.Printf("[登录] 开始单源登录:%s", sourceName(body.Source))
 		sendJSON(w, 200, loginStatusSnapshot())
 	})
-	// /api/refresh  body: {"deep":true} -> 强制深度扫描(设置页「深度扫描」入口);
-	// 缺省走快路径。已有刷新在跑时返回 409。
+	// /api/refresh 刷新一次(只有一种模式:全量)。已有刷新在跑时返回 409。
 	mux.HandleFunc("/api/refresh", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
 			sendText(w, 404, "not found")
 			return
 		}
-		var body struct {
-			Deep bool `json:"deep"`
-		}
-		_ = json.NewDecoder(r.Body).Decode(&body) // 空 body = 快路径
-		if !startRefresh(refreshDays, body.Deep) {
+		if !startRefresh(refreshDays) {
 			sendJSON(w, 409, map[string]string{"error": "正在抓取,请稍候"})
 			return
 		}
-		sendJSON(w, 200, map[string]interface{}{"ok": true, "deep": body.Deep})
+		sendJSON(w, 200, map[string]interface{}{"ok": true})
 	})
 	mux.HandleFunc("/api/ignore", func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost {
@@ -413,12 +400,6 @@ func refreshRunning() bool {
 	refreshState.mu.Lock()
 	defer refreshState.mu.Unlock()
 	return refreshState.running
-}
-
-func refreshRunningDeep() bool {
-	refreshState.mu.Lock()
-	defer refreshState.mu.Unlock()
-	return refreshState.running && refreshState.deep
 }
 
 func setLoginRequired(v bool) {

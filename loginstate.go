@@ -191,7 +191,7 @@ func startSourceLogin(key string) (bool, string) {
 		}()
 		if needRefresh {
 			// 浏览器已关、锁已放:用正常的后台刷新把新数据取回来
-			startRefresh(refreshDays, false)
+			startRefresh(refreshDays)
 		}
 	}()
 	return true, ""
@@ -308,14 +308,13 @@ func runSourceLogin(key string) (needRefresh bool) {
 	if key == sourceEclass {
 		// 乐学是必需数据源:登录后立刻抓一次(与刷新同一条路径)
 		setLoginRequired(false)
-		deep := needDeepScan()
-		res, cerr := tryCollect(s, deep)
+		res, cerr := tryCollect(s)
 		if cerr != nil {
 			logger.Printf("[登录] 登录成功但抓取失败:%v", cerr)
 			setLoginMessage("乐学登录成功,但抓取失败:" + cerr.Error())
 			return false
 		}
-		snap, serr := saveCollected(res, deep)
+		snap, serr := saveCollected(res)
 		if serr != nil {
 			logger.Printf("[登录] 保存快照失败:%v", serr)
 			setLoginMessage("乐学登录成功,但保存数据失败:" + serr.Error())

@@ -3,9 +3,9 @@ package main
 // 在浏览器会话内执行的四段 JS:
 //   jsCheckLogin    —— aita 登录态探测(登录向导的延河课堂阶段用)
 //   jsFetchCourses  —— 延河课堂课程列表(含课程关闭时间 EndAt)
-//   jsFetchTodos    —— [快路径] 乐学聚合待办接口 /api/todos,
-//                      一次拿到全部课程"未提交且未过期"的任务,再并行补详情
-//   jsCollectEclass —— [深扫] 按类型的列表接口(homework-activities /
+//   jsFetchTodos    —— 乐学聚合待办接口 /api/todos,只用来探会话是否可用
+//   jsFetchMyCourses—— /api/my-courses:课程表 + 逐课扫描的课程号
+//   jsCollectEclass —— 按类型的列表接口(homework-activities /
 //                      questionnaire-list / exams / submitted-exams),课程级并发
 //   jsZhsAICourses  —— 智慧树:智慧课程列表(secretStr 已由 Go 侧算好)
 //   jsZhsAITasks    —— 智慧树:某门课程的作业/考试/话题讨论任务列表
@@ -51,7 +51,7 @@ const jsTodosReady = `async () => {
   } catch (e) { return JSON.stringify({ok: false}); }
 }`
 
-// 本人课程列表(深扫的课程号来源)。有了它,乐学的深扫不再依赖
+// 本人课程列表(逐课扫描的课程号来源)。有了它,乐学的扫描不再依赖
 // 延河课堂那边的课程表 —— 延河会话过期时照样能扫全。
 const jsFetchMyCourses = `async () => {
   try {
@@ -65,7 +65,7 @@ const jsFetchMyCourses = `async () => {
   } catch (e) { return JSON.stringify({ok: false}); }
 }`
 
-// [快路径] 乐学聚合待办(在乐学域内执行)。
+// 乐学聚合待办(只作为会话探针:整轮数据的来源是 jsCollectEclass)。
 // /api/todos 一次返回全部课程"未提交且未过期"的任务,字段齐全
 // (course_id 即延河课堂 zhiyuan_id);再一轮并行 fetch 补作业详情
 // (user_submit_count / 描述)。考试本就未提交,无需提交状态字段。
@@ -99,7 +99,7 @@ const jsFetchTodos = `async () => {
   return JSON.stringify({ok: true, items: items, courses: courses});
 }`
 
-// [深扫] 在乐学域内抓取每门课的作业/考试/问卷 + 提交状态。
+// 在乐学域内抓取每门课的作业/考试/问卷 + 提交状态。
 //
 // 相比再早一版的串行逐课,这里课程级 6 路并发;相比"全活动 + 逐条详情"的老写法,
 // 改用后端按类型提供的列表接口:homework-activities 自带 submitted /

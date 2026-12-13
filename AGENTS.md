@@ -127,13 +127,12 @@ gh release upload v0.4.1 dist\yanhektddl-setup-0.4.1.exe -R Dayu-L/yanhektddl-mo
 - 新增 Windows 能力优先写进 `platform_windows.go`(纯 syscall);**禁止引入需要 CGO 的依赖**(本机无 gcc,且会破坏单文件分发)
 - 抓取逻辑改动的验收标准:`--fetch` 全链路真实跑通,不是"编译通过"
 - 新增数据源一律「尽力而为」:未登录/接口异常只能记日志跳过(参考 `browser.go` 阶段 4 + `logZhsSkip`),不得让延河/乐学的核心流程失败
-- **刷新入口**有两个:`/api/refresh`(空 body,快路径)与 `/api/refresh` + `{"deep":true}`
-(设置页「深度扫描」,走 `collectSnapshotBackground(days, true)`);两者都经 `startRefresh`
-抢占刷新位,并发时回 409,`/api/status` 用 `deep` 字段告诉设置页当前是不是深扫。
-
-**快照合并**:快路径(`/api/todos`)只覆盖近期待办,写快照时必须用 `carryOverItems`
-把上一轮其余项(已完成 / 已过期 / 远期任务 / 临时不可用的数据源)带过来;只有深度扫描
-可以整体覆盖。否则点一次「刷新数据」,速查页的已完成与远期任务会整片消失。
+- **只有一种扫描模式(全量)**。`/api/refresh`(速查页「刷新数据」)、定时巡检、登录后补抓
+  走的都是同一套 `collectSnapshotBackground(days)`,没有浅扫/深扫之分,也没有
+  `deep` 参数、`--deep` 开关、`/api/status` 的 `deep` 字段。刷新位由 `startRefresh` 抢占,并发回 409。
+- 因为每轮都是全量,快照**整体覆盖**:不存在"本轮没返回就沿用上一轮"的项。某个数据源
+  本次没取到(未登录/接口异常),它的任务就不会出现在这一轮快照里 —— 如实反映现状,
+  由 `recordSource` 在设置页标出该源的登录状态,不再用 `carryOverItems` 兜底。
 
 后台流程(刷新 / 定时巡检 / 保温 ping)**不得**自己弹登录窗口:会话失效只记状态并把
 `login_required` 置真,登录一律由用户主动触发(设置页单源登录 / 登录向导 / `--fetch`)。

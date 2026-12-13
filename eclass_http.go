@@ -1,6 +1,6 @@
 package main
 
-// 乐学的纯 HTTP 采集:深扫与快路径都不必开浏览器。
+// 乐学的纯 HTTP 采集:整轮扫描都不必开浏览器。
 //
 // 实测依据(docs/zy-cdc-api.md):
 //   · 只需要一个 cookie —— 域内的 session(HttpOnly);连 User-Agent 用什么都不影响,
@@ -106,93 +106,32 @@ const eclassUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 // eclassCollected 一轮乐学采集的结果。
 type eclassCollected struct {
 	Items     []Item
-	Courses   []Course // 来自 /api/my-courses,用于补齐课程表与深扫课程号
+	Courses   []Course // 来自 /api/my-courses:课程表与逐课扫描的课程号
 	Submitted map[string][]interface{}
 	ViaGo     bool
 }
 
-// collectEclassHTTP 纯 HTTP 采集(不起浏览器):快路径 /api/todos,
-// deep=true 时再按方案 C+ 并行扫每门课。
-func collectEclassHTTP(deep bool) (*eclassCollected, error) {
+// collectEclassHTTP 纯 HTTP 采集(不起浏览器):课程表 + 每门课的作业/考试/问卷。
+// 全量扫描是唯一模式:课程表与任务一次拿全。
+func collectEclassHTTP() (*eclassCollected, error) {
 	c := newEclassClient()
 	res := &eclassCollected{Submitted: map[string][]interface{}{}, ViaGo: true}
 	t0 := time.Now()
 
-	raw, err := c.getJSON("/api/todos?no-intercept=true")
+	courses, err := c.myCourses()
 	if err != nil {
 		return nil, err
 	}
-	items, courses, err := parseTodos(raw)
+	items, submitted, err := c.scanAll(courses)
 	if err != nil {
 		return nil, err
 	}
-	res.Items, res.Courses = items, courses
-	// 与浏览器路径一致:快路径只有标题/截止时间,描述与提交数要补
-	// (报告靠描述判「无需提交」、靠提交数判「未完成」)。
-	c.enrichTodos(res.Items)
-	fmt.Printf(">> 乐学待办(纯 HTTP,不开浏览器):未提交任务 %d 条\n", len(res.Items))
-	if !deep {
-		return res, nil
-	}
-	nTodo := len(res.Items)
-	dt0 := time.Now()
-
-	// 深扫:课程表从 my-courses 拿(顺带补上待办里没出现的课)
-	scs, err := c.myCourses()
-	if err != nil {
-		return res, nil // 待办已经拿到了,深扫失败只降级,不推翻整个结果
-	}
-	mergeCourseTitles(&res.Courses, scs)
-	items, submitted, err := c.scanAll(scs)
-	if err != nil {
-		logger.Printf("[乐学] 纯 HTTP 深扫未完成(%v),沿用快路径结果", err)
-		return res, nil
-	}
+	res.Courses = courses
 	res.Items = items
 	res.Submitted = submitted
-	fmt.Printf(">> 深度扫描(纯 HTTP):%d 门课 %d 条,耗时 %dms(快路径 %d 条,本轮共 %dms)\n",
-		len(scs), len(items), time.Since(dt0).Milliseconds(),
-		nTodo, time.Since(t0).Milliseconds())
+	fmt.Printf(">> 乐学(纯 HTTP,不开浏览器):%d 门课 %d 条,耗时 %dms\n",
+		len(courses), len(items), time.Since(t0).Milliseconds())
 	return res, nil
-}
-
-// enrichTodos 给快路径的待办补上描述与提交数(浏览器路径的 jsFetchTodos 做的同一件事)。
-func (c *eclassClient) enrichTodos(items []Item) {
-	if len(items) == 0 {
-		return
-	}
-	sem := make(chan struct{}, 8)
-	var wg sync.WaitGroup
-	for i := range items {
-		wg.Add(1)
-		go func(it *Item) {
-			defer wg.Done()
-			sem <- struct{}{}
-			defer func() { <-sem }()
-			raw, err := c.getJSON("/api/activities/" + idString(it.ID))
-			if err != nil {
-				return
-			}
-			var j map[string]any
-			if json.Unmarshal(raw, &j) != nil {
-				return
-			}
-			desc := ""
-			if data, ok := j["data"].(map[string]any); ok {
-				desc, _ = data["description"].(string)
-			}
-			if desc == "" {
-				desc, _ = j["description"].(string)
-			}
-			it.Desc = desc
-			if it.Kind != kindExam {
-				if v, ok := j["user_submit_count"].(float64); ok {
-					it.SC = int(v)
-				}
-			}
-		}(&items[i])
-	}
-	wg.Wait()
 }
 
 // myCourses 取本人课程列表。
@@ -374,16 +313,16 @@ func mergeCourseTitles(dst *[]Course, more []Course) {
 
 // ---------------------------------------------------------------- 采集入口
 
-// collectEclass 采集乐学的待办与(可选)深扫:
+// collectEclass 采集乐学的一整轮数据(逐门课扫作业/考试/问卷):
 //
 //   - cookie 罐里有可用的乐学会话 -> 纯 HTTP 并发抓,**不启动浏览器**;
 //   - 没有或已失效(且 CAS/Keycloak 那层也救不回来) -> 回落到浏览器会话
 //     (原来的路径),成功后把 cookie 收进罐里,下一轮就不用再起浏览器了。
 //
 // 返回值里的 Courses 来自 /api/my-courses,调用方并进课程表即可。
-func collectEclass(s *browserSession, deep bool) (*eclassCollected, error) {
+func collectEclass(s *browserSession) (*eclassCollected, error) {
 	if len(sessionCookies().snapshot()) > 0 {
-		res, err := collectEclassHTTP(deep)
+		res, err := collectEclassHTTP()
 		if err == nil {
 			return res, nil
 		}
@@ -396,7 +335,7 @@ func collectEclass(s *browserSession, deep bool) (*eclassCollected, error) {
 	if s == nil {
 		return nil, errNotLoggedIn
 	}
-	res, err := collectEclassBrowser(s, deep)
+	res, err := collectEclassBrowser(s)
 	if err != nil {
 		return nil, err
 	}
@@ -408,24 +347,24 @@ func collectEclass(s *browserSession, deep bool) (*eclassCollected, error) {
 }
 
 // collectEclassBrowser 浏览器会话内采集(会话失效时这里会触发 CAS 静默续期)。
-func collectEclassBrowser(s *browserSession, deep bool) (*eclassCollected, error) {
+// 与纯 HTTP 路径同口径:课程号取 /api/my-courses,不再借延河课堂的课程表。
+func collectEclassBrowser(s *browserSession) (*eclassCollected, error) {
 	if err := s.navigate(eclassWork, 0); err != nil {
 		return nil, err
 	}
-	var todos struct {
-		OK      bool   `json:"ok"`
-		Items   []Item `json:"items"`
+	// 会话过期时这次导航会触发 CAS 静默续期(重定向链),轮询窗口要盖住它
+	var mc struct {
+		OK      bool `json:"ok"`
 		Courses []struct {
 			ZyID  string `json:"zyId"`
 			Title string `json:"title"`
 		} `json:"courses"`
 	}
-	// 会话过期时此导航触发 CAS 静默续期(重定向链),轮询窗口要盖住它
 	ready := false
 	deadline := time.Now().Add(todosWaitTO)
 	for time.Now().Before(deadline) {
-		out, err := s.eval("(" + jsFetchTodos + ")()")
-		if err == nil && json.Unmarshal([]byte(out), &todos) == nil && todos.OK {
+		out, err := s.eval("(" + jsFetchMyCourses + ")()")
+		if err == nil && json.Unmarshal([]byte(out), &mc) == nil && mc.OK {
 			ready = true
 			break
 		}
@@ -434,98 +373,35 @@ func collectEclassBrowser(s *browserSession, deep bool) (*eclassCollected, error
 	if !ready {
 		return nil, errNotLoggedIn
 	}
-	res := &eclassCollected{Items: todos.Items, Submitted: map[string][]interface{}{}}
-	fmt.Printf(">> 乐学待办(浏览器):未提交任务 %d 条\n", len(res.Items))
-	for _, c := range todos.Courses {
+	res := &eclassCollected{Submitted: map[string][]interface{}{}}
+	var zyIDs []string
+	for _, c := range mc.Courses {
 		if c.ZyID != "" {
 			res.Courses = append(res.Courses, Course{ZyID: c.ZyID, Title: c.Title})
-		}
-	}
-	if !deep {
-		return res, nil
-	}
-
-	// 深扫的课程号来自 /api/my-courses(不再借延河课堂的课程表)
-	out, err := s.eval("(" + jsFetchMyCourses + ")()")
-	if err == nil {
-		var mc struct {
-			OK      bool `json:"ok"`
-			Courses []struct {
-				ZyID  string `json:"zyId"`
-				Title string `json:"title"`
-			} `json:"courses"`
-		}
-		if json.Unmarshal([]byte(out), &mc) == nil && mc.OK {
-			list := make([]Course, 0, len(mc.Courses))
-			for _, c := range mc.Courses {
-				list = append(list, Course{ZyID: c.ZyID, Title: c.Title})
-			}
-			res.Courses = list
-		}
-	}
-	var zyIDs []string
-	for _, c := range res.Courses {
-		if c.ZyID != "" {
 			zyIDs = append(zyIDs, c.ZyID)
 		}
 	}
 	if len(zyIDs) == 0 {
 		return res, nil
 	}
-	dt0 := time.Now()
+	t0 := time.Now()
 	zyJSON, _ := json.Marshal(zyIDs)
-	out, err = s.eval("(" + jsCollectEclass + ")(" + string(zyJSON) + ")")
+	out, err := s.eval("(" + jsCollectEclass + ")(" + string(zyJSON) + ")")
 	if err != nil {
-		return res, nil // 深扫失败只降级:快路径的结果照样可用
+		return nil, err
 	}
 	var ec struct {
 		Items          []Item                   `json:"items"`
 		SubmittedExams map[string][]interface{} `json:"submittedExams"`
 	}
-	if json.Unmarshal([]byte(out), &ec) != nil {
-		return res, nil
+	if err := json.Unmarshal([]byte(out), &ec); err != nil {
+		return nil, err
 	}
-	if ec.Items != nil {
-		res.Items = ec.Items
-	}
+	res.Items = ec.Items
 	if ec.SubmittedExams != nil {
 		res.Submitted = ec.SubmittedExams
 	}
-	fmt.Printf(">> 深度扫描(浏览器):%d 门课 %d 条,耗时 %dms\n",
-		len(zyIDs), len(res.Items), time.Since(dt0).Milliseconds())
+	fmt.Printf(">> 乐学(浏览器):%d 门课 %d 条,耗时 %dms\n",
+		len(zyIDs), len(res.Items), time.Since(t0).Milliseconds())
 	return res, nil
-}
-
-// parseTodos 解析 /api/todos 的响应。课程名/课号由待办自带,不用另外关联。
-func parseTodos(raw []byte) ([]Item, []Course, error) {
-	var payload struct {
-		List []struct {
-			CourseID   int    `json:"course_id"`
-			CourseName string `json:"course_name"`
-			Kind       string `json:"type"`
-			ID         any    `json:"id"`
-			Title      string `json:"title"`
-			End        string `json:"end_time"`
-		} `json:"todo_list"`
-	}
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, nil, fmt.Errorf("解析待办失败:%w", err)
-	}
-	var (
-		items   []Item
-		courses []Course
-		seen    = map[string]bool{}
-	)
-	for _, t := range payload.List {
-		zy := idString(t.CourseID)
-		if zy == "" || zy == "0" {
-			continue
-		}
-		items = append(items, Item{Zy: zy, Kind: t.Kind, ID: t.ID, Title: t.Title, End: t.End, SC: -1})
-		if t.CourseName != "" && !seen[zy] {
-			seen[zy] = true
-			courses = append(courses, Course{ZyID: zy, Title: t.CourseName})
-		}
-	}
-	return items, courses, nil
 }

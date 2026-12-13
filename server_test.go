@@ -229,8 +229,7 @@ func TestSharedStylesheet(t *testing.T) {
 	}
 }
 
-// /api/refresh:已有刷新在跑时不能排队(同一 profile 只能有一个浏览器),
-// 直接回 409;深扫/GitHub 深度入口靠 body {"deep":true} 区分。
+// /api/refresh:已有刷新在跑时不能排队(同一 profile 只能有一个浏览器),直接回 409。
 func TestRefreshBusyGuard(t *testing.T) {
 	srv := httptest.NewServer(newMux())
 	defer srv.Close()
@@ -238,17 +237,14 @@ func TestRefreshBusyGuard(t *testing.T) {
 	// 占用刷新位(不真正启动抓取)
 	refreshState.mu.Lock()
 	refreshState.running = true
-	refreshState.deep = true
 	refreshState.mu.Unlock()
 	t.Cleanup(func() {
 		refreshState.mu.Lock()
 		refreshState.running = false
-		refreshState.deep = false
 		refreshState.mu.Unlock()
 	})
 
-	resp, err := http.Post(srv.URL+"/api/refresh", "application/json",
-		strings.NewReader(`{"deep":true}`))
+	resp, err := http.Post(srv.URL+"/api/refresh", "application/json", nil)
 	if err != nil {
 		t.Fatalf("POST /api/refresh 失败:%v", err)
 	}
@@ -257,7 +253,6 @@ func TestRefreshBusyGuard(t *testing.T) {
 		t.Fatalf("已有刷新在跑时应返回 409,实际 %d", resp.StatusCode)
 	}
 
-	// /api/status 要能告诉设置页"正在深扫"
 	sres, err := http.Get(srv.URL + "/api/status")
 	if err != nil {
 		t.Fatalf("GET /api/status 失败:%v", err)
@@ -270,8 +265,11 @@ func TestRefreshBusyGuard(t *testing.T) {
 	if st["app"] != appMarker {
 		t.Fatalf("/api/status 应带身份标记 app=%q,实际 %+v", appMarker, st)
 	}
-	if st["running"] != true || st["deep"] != true {
-		t.Fatalf("status 应报告 running+deep,实际 %+v", st)
+	if st["running"] != true {
+		t.Fatalf("status 应报告 running=true,实际 %+v", st)
+	}
+	if _, ok := st["deep"]; ok {
+		t.Fatalf("status 不该再有 deep 字段(只有一种扫描模式):%+v", st)
 	}
 }
 
