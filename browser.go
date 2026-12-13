@@ -411,6 +411,7 @@ func tryCollect(s *browserSession) (*collectResult, error) {
 // 和「失败后能不能弹窗等人」是两件事:
 //   - tryAuto   先在同一 headless 会话里用保存的账号密码试一次(不弹窗);
 //   - allowPrompt 自动登录不成时,是否关掉 headless 换可见窗口等人补验证码。
+//
 // 定时巡检/后台刷新只有 tryAuto(不能弹窗,见 AGENTS.md);用户主动跑的命令行两者都开。
 type loginPolicy struct {
 	tryAuto     bool

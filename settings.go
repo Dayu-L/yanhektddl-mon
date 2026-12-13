@@ -29,8 +29,9 @@ type Settings struct {
 	CheckTime     string `json:"check_time"`     // "HH:MM",24 小时制
 	CloseBehavior string `json:"close_behavior"` // tray / exit
 
-	// 自动登录(可选,默认关):用学号 + 密码在 headless 浏览器里填统一身份认证页。
-	// 密码不落明文:PasswordEnc 存 protectSecret(DPAPI) 加密后的 base64。
+	// 自动登录(默认开,但只有填齐学号 + 密码才真正生效):用保存的凭据在
+	// headless 浏览器里填统一身份认证页。密码不落明文:
+	// PasswordEnc 存 protectSecret(DPAPI) 加密后的 base64。
 	AutoLogin   bool   `json:"auto_login"`
 	SchoolSid   string `json:"school_sid,omitempty"`
 	PasswordEnc string `json:"password_enc,omitempty"`
@@ -110,6 +111,9 @@ func defaultSettings() Settings {
 		AutoCheck:     taskExists(),
 		CheckTime:     defaultCheckTime,
 		CloseBehavior: closeBehaviorTray,
+		// 自动登录默认开:真正的开关是「有没有保存凭据」——没填学号密码时
+		// autoLoginCreds() 仍返回 false,行为与关闭完全一致(见 autologin.go)。
+		AutoLogin: true,
 	}
 }
 
@@ -123,14 +127,9 @@ func normalizeSettings(s Settings) (Settings, error) {
 		return s, errors.New("关闭窗口行为无效")
 	}
 	s.SchoolSid = strings.TrimSpace(s.SchoolSid)
-	if s.AutoLogin {
-		if s.SchoolSid == "" {
-			return s, errors.New("启用自动登录需要填写学号")
-		}
-		if s.PasswordEnc == "" {
-			return s, errors.New("启用自动登录需要填写密码")
-		}
-	}
+	// 勾着自动登录但凭据不全不报错:默认就是勾上的,新装用户还没填凭据时
+	// 也要能保存别的设置。凭据不全时 autoLoginCreds() 返回 false(等于关闭),
+	// 设置页会通过 autoLoginCredProblem() 明确告诉用户还差什么。
 	return s, nil
 }
 

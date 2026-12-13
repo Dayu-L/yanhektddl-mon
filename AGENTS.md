@@ -19,7 +19,8 @@ yanhektddl-mon/
 ├─ server.go             # 页面与 /api/* 路由(经 mygo 自定义协议 mygo:// 提供,不开端口)
 ├─ shell.go / tray.go    # 桌面外壳:窗口/托盘/单实例/关闭行为(mygo);登录向导
 ├─ login.go              # 首次登录向导
-├─ autologin.go          # 可选自动登录:乐学填统一身份认证表单(全自动)
+├─ autologin.go          # 自动登录(默认开,填了凭据才生效):乐学填统一身份认证表单
+├─ autologin_state.go    # 自动登录被拒后的落盘退避
 ├─ secret_windows.go     # 凭据加密 DPAPI(CryptProtectData);secret_other.go 为非 Windows 占位
 ├─ loginstate.go         # 三路数据源登录态记录(login_status.json)+ 设置页「检查登录状态」
 ├─ platform_windows.go   # Win32 适配:控制台/DPI/错误弹框/子进程隐藏(纯 syscall,禁止引入 CGO)
@@ -138,6 +139,11 @@ gh release upload v0.4.1 dist\yanhektddl-setup-0.4.1.exe -R Dayu-L/yanhektddl-mo
 边界由 `loginPolicy{tryAuto, allowPrompt}` 两个开关表达:`tryAuto` 允许在 headless 会话里
 用保存的账号静默自愈(不弹窗,定时巡检也开),`allowPrompt` 才允许关掉 headless 换可见窗口
 等人补验证码(只有用户主动跑的命令行才有)。别再退回"一个布尔同时管两件事"的写法。
+
+自动登录默认开(`defaultSettings`),但 `AutoLogin=true` 并不等于会动手:真正的开关是
+`autoLoginCreds()` 有没有凭据。所以 `normalizeSettings` **不校验**"勾了自动登录却没填凭据"
+—— 否则新装用户连检测时间都存不下去。首次运行向导(login.html 的「推荐:用学号密码自动登录」)
+是收集凭据的主入口,设置页是补填入口。
 
 自动登录被拒(账号密码不对)会落盘到 `autologin_state.json` 并按次数指数退避
 (30 分钟 → 2 小时 → 6 小时 → 封顶一天一次):保温每 10 分钟一次,没有这层退避就是

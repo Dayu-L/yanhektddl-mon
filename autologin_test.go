@@ -137,10 +137,15 @@ func TestNormalizeAutoLogin(t *testing.T) {
 		t.Errorf("未开启自动登录时不该要求凭据: %v", err)
 	}
 
+	// 默认就是勾上的:没填凭据时必须仍能保存(否则新装用户连检测时间都改不了),
+	// "有没有凭据"由 autoLoginCreds() 决定,设置页用 autoLoginCredProblem() 说明缺什么
 	on := base
 	on.AutoLogin = true
-	if _, err := normalizeSettings(on); err == nil {
-		t.Error("开了自动登录却没学号,应当报错")
+	if _, err := normalizeSettings(on); err != nil {
+		t.Errorf("勾着自动登录但没填凭据时不该报错: %v", err)
+	}
+	if _, _, ok := autoLoginCreds(); ok {
+		t.Error("没有凭据时 autoLoginCreds 必须返回 false")
 	}
 
 	on.SchoolSid = " 1120231337 "
