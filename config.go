@@ -12,10 +12,22 @@ import (
 var TZ = time.FixedZone("CST", 8*3600)
 
 const (
-	portalURL  = "https://aita.yanhekt.cn/education/?tenant_code=21#/home"
-	courseAPI  = "https://aita.yanhekt.cn/personal/courseapi/vlabpassportapi/v1/account-profile/course?nowpage=1&per-page=100"
-	eclassBase = "https://zy-eclass.bit.edu.cn"
-	eclassHome = eclassBase + "/user/index#/"
+	portalURL = "https://aita.yanhekt.cn/education/?tenant_code=21#/home"
+	courseAPI = "https://aita.yanhekt.cn/personal/courseapi/vlabpassportapi/v1/account-profile/course?nowpage=1&per-page=100"
+
+	// 乐学(TronClass)已从 zy-eclass 迁到 zy-cdc 的 Next.js 前端。两个域名解析到
+	// 同一台机器、同一套 /api/*(响应逐字节相同),只有前端路由变了:
+	// 老前端是 /course/{zy}/learning-activity#/{id} 的 hash 路由,新前端是
+	// /{lang}/course/{zy}/homework/{id}/content 这样的真实路径。
+	// 实测与字段对照见 docs/zy-cdc-api.md。
+	eclassBase = "https://zy-cdc.bit.edu.cn"
+	eclassLang = "en" // 新版前端只认 en 一个语言前缀(/zh-CN 会被当成路径段 404)
+	eclassHome = eclassBase + "/" + eclassLang + "/login"
+
+	// eclassWork 抓取前打开的工作页:同域 200(JSON),且受鉴权保护 ——
+	// 会话失效时这一跳照样触发 CAS 静默续期,但导航只要 ~80ms;
+	// 前端首页在新版要 3-8 秒、老版也要 1 秒,纯属白等。
+	eclassWork = eclassBase + "/api/user"
 
 	loginWait = 10 * time.Minute // 等待人工登录的最长时间
 	taskName  = "YanhektDDLMonitor"

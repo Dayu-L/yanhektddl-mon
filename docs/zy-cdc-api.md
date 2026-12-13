@@ -118,14 +118,41 @@ C+ 只用多 38 KB 就换回考试描述,推荐它。
 
 ### 待确认
 
-- 新前端任务详情路由是否仍是 `/course/{id}/learning-activity#/{activityId}`
-  (`normalize.go: eclassURL`),需要在浏览器里点一条作业核对。
 - `zy-cdc` 的 `session` cookie 有效期与空闲超时是否和 eclass 一致(老站约 24 h / 空闲 30 min,
   见 `keepalive.go`)。
-- 学校是否保留 zy-eclass 并行期:若并行,`eclassBase` 可做成"主 + 兜底"两个候选,
-  用一个探测结果决定本轮用哪个域名(两者数据相同,不必双跑)。
+- 学校是否保留 zy-eclass 并行期:目前两个域名指向同一台机器、同一份数据,切换无风险;
+  若真要回退,只改 `config.go` 的 `eclassBase` + `normalize.go` 的 `eclassURL` 两处。
 
-## 5. 复现方法
+## 5. 新前端任务详情路由(实测)
+
+老前端的 `/course/{zy}/learning-activity#/{id}`、`#/exam/{id}` 已随迁移失效(新站 404)。
+当前可用路由(逐个打开核对过标题):
+
+| 类型 | 路由 | 验证 |
+|---|---|---|
+| 概览 | `/{lang}/course/{zy}/home/overview` | ✅ |
+| 作业 | `/{lang}/course/{zy}/homework/{id}/content` | ✅ 页面正文含作业标题;省略 `/content` 会被前端 replace 到 `/content` |
+| 考试 | `/{lang}/course/{zy}/exam/{id}/content` | ✅ 同上 |
+| 问卷 | `/{lang}/course/{zy}/activity/questionnaire/{id}` | ✅(自拼出这个形态,前端链接里未直接出现) |
+| 页面/材料 | `/{lang}/course/{zy}/activity/{page,material}/{id}` | ✅ |
+| 论坛 | `/{lang}/course/{zy}/forum/category/{catId}/content?activityId={id}` | 前端链接样本 |
+
+`{lang}` 只能是 `en`:该部署的前端中间件只把 `en` 当语言前缀,`/zh-CN`、`/zh`、`/zh-TW`
+都被当成路径段,会被改写成 `/en/zh-CN/...` 然后 404。
+
+## 6. 已落地
+
+- `config.go`:`eclassBase` → `https://zy-cdc.bit.edu.cn`,`eclassHome` → `/{lang}/login`
+  (登录向导用),新增 `eclassWork = /api/user` 作为抓取前的工作页。
+- `js.go`:`jsCollectEclass` 改方案 C+(不再有任何逐条详情请求)。
+- `normalize.go`:`eclassURL` 按上表拼跳转地址。
+- `browser.go` / `keepalive.go` / `loginstate.go`:抓取与保温改用 `eclassWork`。
+
+实跑验证:`./yanhektddl.exe --fetch --deep` → 快路径 9 条,深扫 15 门课 59 条
+(作业 39 / 考试 19 / 问卷 1,已完成 29 + 14),与换端点前完全一致;报告里的链接
+形如 `https://zy-cdc.bit.edu.cn/en/course/22532/homework/9864/content`。
+
+## 7. 复现方法
 
 ```powershell
 # 1) 人工登录一次(会弹出可见 Edge,用的是程序自己的 browser_profile)

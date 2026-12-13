@@ -3,10 +3,10 @@ package main
 // 在浏览器会话内执行的四段 JS:
 //   jsCheckLogin    —— aita 登录态探测(登录向导的延河课堂阶段用)
 //   jsFetchCourses  —— 延河课堂课程列表(含课程关闭时间 EndAt)
-//   jsFetchTodos    —— [快路径] eclass 聚合待办接口 /api/todos,
+//   jsFetchTodos    —— [快路径] 乐学聚合待办接口 /api/todos,
 //                      一次拿到全部课程"未提交且未过期"的任务,再并行补详情
-//   jsCollectEclass —— [深扫] 逐课程扫 activities/exams/submitted-exams,
-//                      课程级并发 + 详情请求全局信号量
+//   jsCollectEclass —— [深扫] 按类型的列表接口(homework-activities /
+//                      questionnaire-list / exams / submitted-exams),课程级并发
 //   jsZhsAICourses  —— 智慧树:智慧课程列表(secretStr 已由 Go 侧算好)
 //   jsZhsAITasks    —— 智慧树:某门课程的作业/考试/话题讨论任务列表
 // 返回值统一为 JSON.stringify 字符串,便于 Go 解析。
@@ -39,7 +39,7 @@ const jsFetchCourses = `async () => {
   return JSON.stringify({total: res.total, courses: courses});
 }`
 
-// eclass 待办就绪探测:登录向导轮询用(在 zy-eclass 域内执行)
+// eclass 待办就绪探测:登录向导轮询用(在乐学域内执行)
 const jsTodosReady = `async () => {
   try {
     const r = await fetch('/api/todos?no-intercept=true', {credentials: 'include'});
@@ -51,7 +51,7 @@ const jsTodosReady = `async () => {
   } catch (e) { return JSON.stringify({ok: false}); }
 }`
 
-// [快路径] eclass 聚合待办(在 zy-eclass 域内执行)。
+// [快路径] 乐学聚合待办(在乐学域内执行)。
 // /api/todos 一次返回全部课程"未提交且未过期"的任务,字段齐全
 // (course_id 即延河课堂 zhiyuan_id);再一轮并行 fetch 补作业详情
 // (user_submit_count / 描述)。考试本就未提交,无需提交状态字段。
@@ -85,9 +85,18 @@ const jsFetchTodos = `async () => {
   return JSON.stringify({ok: true, items: items, courses: courses});
 }`
 
-// [深扫] 在 zy-eclass 域内抓取每门课的作业/考试/问卷 + 提交状态。
-// 相比旧版串行逐课,这里课程级 6 路并发,活动详情走全局 12 路信号量,
-// 15 门课约 19 秒 -> 3-4 秒。
+// [深扫] 在乐学域内抓取每门课的作业/考试/问卷 + 提交状态。
+//
+// 相比再早一版的串行逐课,这里课程级 6 路并发;相比"全活动 + 逐条详情"的老写法,
+// 改用后端按类型提供的列表接口:homework-activities 自带 submitted /
+// user_submit_count / data.description,questionnaire-list 也带描述,所以不再需要
+// 任何 spots 详情请求。
+// 15 门课实测:86 请求 / 751 KB / 3.9-4.8 秒 -> 61 请求 / 275 KB / 2.1-2.5 秒,
+// 取到的任务条数与已完成数完全一致。字段与数据见 docs/zy-cdc-api.md。
+//
+// 问卷提交状态:page 类接口与 /api/activities/{id} 都给不出 per-user 提交标志
+// (实测只返回 class 级的 submission_count),沿用旧行为归为「未知」——由待办列表
+// (/api/todos 只列未提交且未过期)负责告诉用户哪份问卷还没做。
 const jsCollectEclass = `async (zyIds) => {
   const get = async (u) => {
     try {
@@ -98,48 +107,44 @@ const jsCollectEclass = `async (zyIds) => {
       return await r.json();
     } catch (e) { return null; }
   };
+  // 分页拉全:常规课程 page_size=100 一页够,超了按 pages 续页(最多 5 页)
+  const getAll = async (id, path, key) => {
+    const out = [];
+    let pages = 1;
+    for (let page = 1; page <= pages && page <= 5; page++) {
+      const j = await get('/api/courses/' + id + path + '?page=' + page + '&page_size=100');
+      if (!j) break;
+      const arr = j[key] || [];
+      for (const x of arr) out.push(x);
+      pages = j.pages || 1;
+    }
+    return out;
+  };
   const items = [];
   const submittedExams = {};
-  // 活动详情全局信号量:课程并发叠加时限制 in-flight 详情请求总数
-  let detActive = 0;
-  const detQueue = [];
-  const pump = () => {
-    while (detActive < 12 && detQueue.length) {
-      const t = detQueue.shift();
-      detActive++;
-      get(t.url).then(d => { detActive--; t.res(d); pump(); });
-    }
-  };
-  const getDetail = (id) => new Promise(res => {
-    detQueue.push({url: '/api/activities/' + id, res: res}); pump();
-  });
   const scanCourse = async (id) => {
-    const [a, e, se] = await Promise.all([
-      get('/api/courses/' + id + '/activities?sub_course_id=0'),
+    const [hws, qs, e, se] = await Promise.all([
+      getAll(id, '/homework-activities', 'homework_activities'),
+      getAll(id, '/questionnaire-list', 'questionnaires'),
       get('/api/courses/' + id + '/exams'),
       get('/api/courses/' + id + '/submitted-exams?no-intercept=true')
     ]);
     submittedExams[id] = (se && se.exam_ids) || [];
-    const details = [];
-    if (a && a.activities) for (const x of a.activities) {
-      if ((x.type === 'homework' || x.type === 'questionnaire') && x.end_time) {
-        items.push({zy: id, kind: x.type, id: x.id, title: x.title, end: x.end_time,
-                    sc: -1, desc: ''});
-        details.push(x.id);
-      }
+    for (const x of hws) {
+      if (!x.end_time) continue;
+      items.push({zy: id, kind: 'homework', id: x.id, title: x.title, end: x.end_time,
+                  sc: (x.user_submit_count == null) ? -1 : x.user_submit_count,
+                  desc: (x.data && x.data.description) || ''});
+    }
+    for (const x of qs) {
+      if (!x.end_time) continue;
+      items.push({zy: id, kind: 'questionnaire', id: x.id, title: x.title, end: x.end_time,
+                  sc: -1, desc: (x.data && x.data.description) || ''});
     }
     if (e && e.exams) for (const x of e.exams) {
       if (x.end_time) items.push({zy: id, kind: 'exam', id: x.id, title: x.title,
                                   end: x.end_time, sc: -1, desc: x.description || ''});
     }
-    await Promise.all(details.map(d => getDetail(d).then(info => {
-      if (!info) return;
-      const it = items.find(t => t.zy === id && t.id === d && t.kind !== 'exam');
-      if (it) {
-        it.sc = (info.user_submit_count == null) ? -1 : info.user_submit_count;
-        it.desc = (info.data && info.data.description) || '';
-      }
-    })));
   };
   let idx = 0;
   const workers = [];

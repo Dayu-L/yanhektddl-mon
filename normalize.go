@@ -72,14 +72,26 @@ func normalizeTitle(s string) string {
 	return t
 }
 
-// eclassURL 乐学任务的跳转地址:
-// 作业/问卷 -> learning-activity#/{id},考试 -> learning-activity#/exam/{id}
+// eclassURL 乐学任务的跳转地址(新版前端路由,实测可直达活动内容页):
+//
+//	作业 -> /{lang}/course/{zy}/homework/{id}/content
+//	考试 -> /{lang}/course/{zy}/exam/{id}/content
+//	问卷 -> /{lang}/course/{zy}/activity/questionnaire/{id}
+//	其它 -> /{lang}/course/{zy}/activity/page/{id}
+//
+// 老前端的 /course/{zy}/learning-activity#/{id} 与 #/exam/{id} 已随迁移失效,
+// 在新站上落到 404。
 func eclassURL(zy, kind, id string) string {
-	url := eclassBase + "/course/" + zy + "/learning-activity#/"
-	if kind == kindExam {
-		url += "exam/"
+	base := eclassBase + "/" + eclassLang + "/course/" + zy
+	switch kind {
+	case kindExam:
+		return base + "/exam/" + id + "/content"
+	case kindQuestionnaire:
+		return base + "/activity/questionnaire/" + id
+	case kindHomework:
+		return base + "/homework/" + id + "/content"
 	}
-	return url + id
+	return base + "/activity/page/" + id
 }
 
 // inferStatus 没有显式状态时,按乐学的侧写推断(与历史行为保持一致):

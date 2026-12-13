@@ -83,7 +83,7 @@ type Report struct {
 
 // idString 把 JS 传来的 id(可能是数字或字符串)规范成字符串
 // platformOf 由任务的 zy 前缀判定数据来源。
-// 乐学(zy-eclass)的任务 zy 是纯数字课程号;智慧树的带平台前缀(见 zhihuishu.go)。
+// 乐学(zy-cdc)的任务 zy 是纯数字课程号;智慧树的带平台前缀(见 zhihuishu.go)。
 func platformOf(zy string) string {
 	if strings.HasPrefix(zy, "zhs:") {
 		return platformZhs

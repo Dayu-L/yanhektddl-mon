@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	sourceEclass = "eclass" // 乐学 zy-eclass(必需)
+	sourceEclass = "eclass" // 乐学 zy-cdc(必需)
 	sourceAita   = "aita"   // 延河课堂(可选:课程关闭时间)
 	sourceZhs    = "zhs"    // 智慧树在线学堂(可选:共享课 / 智慧课程)
 )
@@ -220,7 +220,7 @@ func checkLoginSources() string {
 	defer s.close()
 
 	// ---- 乐学(必需)----
-	if err := s.navigate(eclassHome, 0); err != nil {
+	if err := s.navigate(eclassWork, 0); err != nil {
 		recordSource(sourceEclass, false, "导航失败(网络或浏览器异常)")
 	} else if ok, needLogin := probeEclass(s); ok {
 		recordSource(sourceEclass, true, "")

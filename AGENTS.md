@@ -2,7 +2,7 @@
 
 ## 程序功能(一句话)
 
-延河课堂/北理工乐学 + 智慧树(共享课、智慧课程)的 DDL 监控:单文件 Go exe 驱动系统 Edge 抓取本人课程作业/考试/话题讨论截止日期,本地服务 + 托盘 + 速查窗口,可选每日 9:00 通知。详细说明见 [README.md](README.md),平台接口细节见 [docs/zhihuishu-api.md](docs/zhihuishu-api.md)。
+延河课堂/北理工乐学 + 智慧树(共享课、智慧课程)的 DDL 监控:单文件 Go exe 驱动系统 Edge 抓取本人课程作业/考试/话题讨论截止日期,本地服务 + 托盘 + 速查窗口,可选每日 9:00 通知。详细说明见 [README.md](README.md),平台接口细节见 [docs/zhihuishu-api.md](docs/zhihuishu-api.md) 与 [docs/zy-cdc-api.md](docs/zy-cdc-api.md)(乐学 zy-cdc 端点与新旧前端路由)。
 
 ## 项目结构与调试
 
@@ -28,7 +28,7 @@ yanhektddl-mon/
 ├─ scripts/              # 便携版 bat(GBK 编码!勿转 UTF-8)
 ├─ tools/                # make_icon.py 等离线工具
 ├─ legacy_python/        # 旧 Python 实现存档,不维护
-├─ docs/                 # 平台接口调研笔记(zhihuishu-api.md)、mygo 迁移评估与实施记录
+├─ docs/                 # 平台接口调研笔记(zhihuishu-api.md、zy-cdc-api.md)、mygo 迁移评估与实施记录
 └─ build/ dist/          # 构建产物,已 gitignore,不入库
 ```
 

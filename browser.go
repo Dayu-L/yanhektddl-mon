@@ -291,8 +291,8 @@ func pollProbe(s *browserSession, probeJS, reloadURL string, timeout time.Durati
 	return false
 }
 
-// waitLoginEclass 登录向导第 1 步(必须):弹统一身份认证页,等待 eclass 会话生效。
-// 会话由 zy-eclass 的持久 cookie(约 24 小时)与北理工 CAS 会话共同维持,
+// waitLoginEclass 登录向导第 1 步(必须):弹统一身份认证页,等待乐学会话生效。
+// 会话由乐学的持久 cookie(约 24 小时)与北理工 CAS 会话共同维持,
 // 失效后经此页重新认证一次即可,支持 i北理 扫码 / 通行密钥 / 短信验证码。
 //
 // 若用户在设置页开了「自动登录」,先用保存的账号密码把表单填好;
@@ -307,7 +307,7 @@ func waitLoginEclass(s *browserSession, timeout time.Duration) bool {
 	s.bringToFront()
 	fmt.Println()
 	fmt.Println("============================================================")
-	fmt.Println(">>> 需要登录乐学 zy-eclass:请在 Edge 窗口完成 <<<")
+	fmt.Println(">>> 需要登录乐学(zy-cdc):请在 Edge 窗口完成 <<<")
 	fmt.Println("    北理工统一身份认证(支持 i北理 扫码 / 通行密钥 / 短信)")
 	fmt.Printf("    (最长等待 %d 分钟,登录成功后会自动继续)\n", int(timeout.Minutes()))
 	fmt.Println("============================================================")
@@ -454,7 +454,9 @@ func tryCollect(s *browserSession, deep bool) (*collectResult, error) {
 	}
 
 	// ---- 阶段 2:eclass 待办(快路径) ----
-	if err := s.navigate(eclassHome, 0); err != nil {
+	// 落地页用 /api/user(JSON、受鉴权保护)而不是前端首页:导航约 80ms,
+	// 会话失效时这一跳同样会触发 CAS 静默续期。
+	if err := s.navigate(eclassWork, 0); err != nil {
 		return nil, err
 	}
 	var todos struct {

@@ -1,12 +1,12 @@
 package main
 
-// 会话保温:zy-eclass 的服务端会话空闲约 30 分钟就失效(比它的持久
+// 会话保温:乐学的服务端会话空闲约 30 分钟就失效(比它的持久
 // cookie 短得多),失效后靠导航触发 CAS 静默续期,而 CAS 会话同样会
 // 过期——两头都凉了就只能人工重登,表现为"有时候刷新会突然弹登录窗"。
 //
 // 对策:桌面服务常驻期间,每 10 分钟用 headless 浏览器轻量 ping 一次
 // /api/todos,让会话始终"温着"。ping 顺带完成两件修复工作:
-//   - zy-eclass 会话过期但 CAS 还活着 -> 导航触发静默续期,ping 即自愈;
+//   - 乐学会话过期但 CAS 还活着 -> 导航触发静默续期,ping 即自愈;
 //   - 连 CAS 也失效 -> ping 探明这一点,提前把状态标成"需要重登",
 //     而不是等到每日巡检/手动刷新时才失败。
 
@@ -83,8 +83,8 @@ func startKeepAlive() {
 	}()
 }
 
-// pingEclass 轻量保温:headless 起浏览器 -> 打开乐学首页(若 zy-eclass
-// 会话已失效,这次导航顺带触发 CAS 静默续期)-> 调一次 /api/todos。
+// pingEclass 轻量保温:headless 起浏览器 -> 打开工作页(若乐学会话已失效,
+// 这次导航顺带触发 CAS 静默续期)-> 调一次 /api/todos。
 // 返回 (会话活跃, 需要人工重登):needLogin=true 表示会话连 CAS 静默续期
 // 都救不回来;ok=false 且 needLogin=false 则是浏览器/网络层偶发故障。
 func pingEclass() (ok, needLogin bool) {
@@ -95,7 +95,7 @@ func pingEclass() (ok, needLogin bool) {
 	}
 	defer s.close()
 
-	if err := s.navigate(eclassHome, 0); err != nil {
+	if err := s.navigate(eclassWork, 0); err != nil {
 		logger.Printf("[保温] 导航失败(本轮跳过):%v", err)
 		return false, false
 	}

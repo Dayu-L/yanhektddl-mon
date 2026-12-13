@@ -4,7 +4,7 @@ package main
 // 走一遍北理工统一身份认证的登录页,省掉「会话失效 → 弹窗等人点」这一步。
 //
 // 为什么不复刻 CAS 协议(见 BIT101-Android-Login-Tech-Doc 那份文档):
-// 乐学的登录早已不是裸 CAS 表单 —— zy-eclass 现在 302 到
+// 乐学的登录早已不是裸 CAS 表单 —— 乐学现在 302 到
 // zy-identity.bit.edu.cn(Keycloak brokered CAS),再往上游才到 sso.bit.edu.cn;
 // 登录页是锐捷 IAM 的 Angular 应用,POST 前要在页面里做 AES 加密 + 拼
 // USTC 风控 payload(#riskSystemSwitch=USTC)。任何一项随学校升级变化,
@@ -103,7 +103,7 @@ const loginProbeJS = `async () => {
     return JSON.stringify({state: cap ? 'captcha' : 'login', err: text(err), url: location.href.slice(0, 200)});
   }
   // 注意别用固定长度截断:".bit.edu.cn" 是 11 个字符,截 12 位会把
-  // zy-eclass 判成外域,探测永远返回 away(实测踩过)。
+  // zy-cdc 判成外域,探测永远返回 away(实测踩过)。
   if (!/(^|\.)bit\.edu\.cn$/.test(location.hostname)) return JSON.stringify({state: 'away'});
   try {
     const r = await fetch('/api/todos?no-intercept=true', {credentials: 'include'});
