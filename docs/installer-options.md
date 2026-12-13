@@ -214,3 +214,36 @@
    SHA-256 写进 notes。
 
 压缩与自动更新互不影响:路线 A 的更新器下载的是**安装包**,不是便携包。
+
+### 7.4 打 zip 不需要外部程序
+
+三种零依赖做法都实测过(同一个 11.03 MiB 的 exe):
+
+| 方式 | 产物大小 | 耗时 | 说明 |
+|---|---|---|---|
+| `Compress-Archive`(pwsh 内置) | 4,856,296 B(4.63 MiB) | 0.9 s | 压缩级别固定 Optimal,比下面的略大 2.6% |
+| `[IO.Compression.ZipFile]::CreateFromDirectory(..., SmallestSize, ...)` | 4,733,142 B(4.51 MiB) | 0.7 s | **推荐**:deflate 最高级,等同 `python zipfile -9`(4,731,997 B) |
+| `go run` 一个 `archive/zip` + `flate.BestCompression` 小工具 | ≈4.73 MB | 多一次编译 | 仓库是 Go,但构建脚本是 PowerShell,没必要多跑一趟 |
+| `7z.exe` | — | — | **只有坚持出 .7z(LZMA2,3.5 MiB)才需要**;这正是本文不推荐 .7z 的原因之一 |
+
+推荐的构建片段(在 `build-installer.ps1` 末尾):
+
+```powershell
+Add-Type -AssemblyName System.IO.Compression.FileSystem
+$staging = Join-Path $env:TEMP "ddl-portable-$Version"
+New-Item -ItemType Directory $staging -Force | Out-Null
+Copy-Item (Join-Path $root "build\yanhektddl.exe") (Join-Path $staging "yanhektddl.exe")
+Copy-Item (Join-Path $root "scripts\*.bat") $staging
+[System.IO.Compression.ZipFile]::CreateFromDirectory(
+  $staging, (Join-Path $dist "yanhektddl-$Version-portable.zip"),
+  [System.IO.Compression.CompressionLevel]::SmallestSize, $false,
+  [System.Text.Encoding]::UTF8)   # 中文文件名(bat)按 UTF-8 标记,Win10+ 与 7-Zip 都认
+```
+
+一个必须避开的坑:**zip 里不要用 LZMA / BZip2**。`python zipfile.ZIP_LZMA` 能压到
+3.49 MiB,但 Windows 的 zip 栈只支持 deflate/store,实测解压直接报
+`The archive entry was compressed using LZMA and is not supported`。
+zip 必须是 deflate 或 store。
+
+顺带:资源管理器解压会给解出的 exe 打 Mark-of-the-Web,与直接下载 exe 一样,
+不会让 SmartScreen 变严也不会变松。
