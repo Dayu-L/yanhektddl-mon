@@ -36,7 +36,7 @@ func TestNormalizeSettings(t *testing.T) {
 
 // 只验证读取路径与非法提交:不触发计划任务的创建/删除。
 func TestSettingsPageAndAPI(t *testing.T) {
-	srv := httptest.NewServer(newMux(portFirst))
+	srv := httptest.NewServer(newMux())
 	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/settings")

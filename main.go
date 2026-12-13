@@ -17,7 +17,7 @@ var dashboardHTML string
 
 // 版本号:默认值与 installer.iss/build-installer.ps1 保持一致,
 // 官方构建经 -ldflags "-X main.version=<版本>" 注入
-var version = "0.9.0"
+var version = "0.10.0"
 
 // preprocessArgs 把裸的 --from-json 补成 --from-json=(即“使用默认快照路径”),
 // 以保持与旧版 `--from-json [路径]` 兼容。
@@ -59,8 +59,9 @@ func main() {
 	uninstallFlag := flag.Bool("uninstall-task", false, "删除巡检计划任务")
 	showVersion := flag.Bool("version", false, "显示版本号")
 	quitFlag := flag.Bool("quit", false, "通知运行中的桌面服务退出")
+	settingsFlag := flag.Bool("settings", false, "桌面模式下直接打开设置窗口")
 	flag.Usage = func() {
-		fmt.Fprintln(os.Stderr, "延河课堂/乐学 DDL 监控(无参数 = 桌面模式:本地服务 + 速查窗口)")
+		fmt.Fprintln(os.Stderr, "延河课堂/乐学 DDL 监控(无参数 = 桌面模式:托盘常驻 + 速查窗口)")
 		flag.PrintDefaults()
 	}
 	flag.CommandLine.Parse(preprocessArgs(os.Args[1:]))
@@ -75,8 +76,8 @@ func main() {
 	// ---- 退出运行中的服务 ----
 	if *quitFlag {
 		utf8Console()
-		if !postQuit() {
-			fmt.Println("没有发现运行中的服务(8765-8769 均无响应)")
+		if !quitRunning() {
+			fmt.Println("没有发现运行中的服务")
 			os.Exit(1)
 		}
 		fmt.Println("已通知服务退出")
@@ -144,7 +145,11 @@ func main() {
 	// ---- 桌面模式(双击 exe) ----
 	freeConsole()
 	initFileLog()
-	desktopMode()
+	openOnStart := winKindDashboard
+	if *settingsFlag {
+		openOnStart = winKindSettings
+	}
+	desktopMode(openOnStart)
 }
 
 // fetchOnce 完整抓取一次并生成报告与通知;返回是否有临期/漏交事项

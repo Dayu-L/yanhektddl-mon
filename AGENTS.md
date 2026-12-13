@@ -14,12 +14,13 @@ yanhektddl-mon/
 ├─ zhihuishu_share.go    # 智慧树共享课:recruitId 编码、Go 侧 HTTP、网关预热
 ├─ normalize.go          # 数据归一:三路来源的 end/id/kind/status/url 抹平成同一套
 ├─ report.go / types.go  # 数据模型、临期分组规则、Markdown/CSV 报告
-├─ server.go / desktop.go# 本地 HTTP 服务(127.0.0.1:8765)、桌面模式、窗口开关
-├─ tray.go / login.go    # 系统托盘、首次登录向导
+├─ server.go             # 页面与 /api/* 路由(经 mygo 自定义协议 mygo:// 提供,不开端口)
+├─ shell.go / tray.go    # 桌面外壳:窗口/托盘/单实例/关闭行为(mygo);登录向导
+├─ login.go              # 首次登录向导
 ├─ autologin.go          # 可选自动登录:乐学填统一身份认证表单(全自动);延河课堂填完账号密码只剩图形验证码
 ├─ secret_windows.go     # 凭据加密 DPAPI(CryptProtectData);secret_other.go 为非 Windows 占位
 ├─ loginstate.go         # 三路数据源登录态记录(login_status.json)+ 设置页「检查登录状态」
-├─ platform_windows.go   # Win32 适配:控制台/DPI/单实例/窗口(纯 syscall,禁止引入 CGO)
+├─ platform_windows.go   # Win32 适配:控制台/DPI/错误弹框/子进程隐藏(纯 syscall,禁止引入 CGO)
 ├─ platform_other.go     # 非 Windows 占位
 ├─ web/                  # dashboard.html / login.html / settings.html / app.css(三页共用样式,构建时嵌入 exe)
 ├─ assets/               # app.ico(托盘与 exe 图标)
@@ -27,7 +28,7 @@ yanhektddl-mon/
 ├─ scripts/              # 便携版 bat(GBK 编码!勿转 UTF-8)
 ├─ tools/                # make_icon.py 等离线工具
 ├─ legacy_python/        # 旧 Python 实现存档,不维护
-├─ docs/                 # 平台接口调研笔记(zhihuishu-api.md:签名算法、接口清单、实测样例)
+├─ docs/                 # 平台接口调研笔记(zhihuishu-api.md)、mygo 迁移评估与实施记录
 └─ build/ dist/          # 构建产物,已 gitignore,不入库
 ```
 
@@ -46,11 +47,25 @@ go build -trimpath -ldflags "-s -w -X main.version=<版本>" -o build/yanhektddl
 ./yanhektddl.exe --fetch --visible    # 可见浏览器窗口,排查登录/抓取问题
 ./yanhektddl.exe --from-json           # 不联网,用 ddl_data.json 离线复算报告
 ./yanhektddl.exe                       # 桌面模式;异常看同目录 server.log
-curl http://127.0.0.1:8765/api/status  # 服务是否存活
+./build/yanhektddl.exe --settings      # 桌面模式,直接开设置窗口(验证第二个窗口)
+Get-Content server.log -Tail 20         # 服务是否存活/窗口与托盘日志
+.\yanhektddl.exe --quit                # 通知运行中的实例退出(走 mygo 单实例通道,无端口)
 ./installer/build-installer.ps1        # 产出 dist/yanhektddl-setup-<版本>.exe
 ```
 
-常见排错:抓取失败先看 `server.log`;"chrome failed to start" 多为 profile 锁残留,程序已内置清锁重试,仍失败就杀掉命令行含 `browser_profile` 的 msedge 进程后重试。日志里出现 "[智慧树] 未登录或会话失效" 说明该数据源没登记:`--fetch --visible` 或登录向导会依次给乐学(必需)→延河(可选)→智慧树(可选)三次登录机会,已登录的会自动跳过提示;不登录只是少一个数据源。
+常见排错:抓取失败先看 `server.log`;"chrome failed to start" 多为 profile 锁残留,程序已内置清锁重试,仍失败就杀掉命令行含 `browser_profile` 的 msedge 进程后重试。窗口打不开/一片空白时先看日志有没有「未检测到 Microsoft Edge WebView2 运行时」。
+
+桌面外壳(mygo)约定:
+
+- 窗口、托盘、单实例、关闭行为都在 `shell.go` / `tray.go`,页面与 `/api/*` 仍由
+  `server.go` 的 `newMux()` 提供,**但通过 `mygo.Protocol.Handle("mygo", newMux())`
+  走自定义协议,不监听端口**。不要为了"方便调试"再把 HTTP 服务加回来。
+- "关闭窗口是否退出"只由窗口回调判定(`watchWindow`):`留在托盘` = `OnClose` 拦成
+  `Hide()`,`关闭即退出` = 放行关闭并在最后一个窗口消失后 `quitApp()`。
+  不要再引入 SSE 长连接计数或 Watchdog(WebView2 还会缓冲长连接响应)。
+- `--quit` / 二次启动都走 mygo 的单实例通道(`RequestSingleInstanceLock` +
+  `OnSecondInstance`),没有 `/api/quit`、`/api/open` 这类端口接口。
+- 外站链接由 `keepAppNavigation` 交给系统浏览器;窗口只停在本程序自己的页面上。日志里出现 "[智慧树] 未登录或会话失效" 说明该数据源没登记:`--fetch --visible` 或登录向导会依次给乐学(必需)→延河(可选)→智慧树(可选)三次登录机会,已登录的会自动跳过提示;不登录只是少一个数据源。
 
 ## Git 操作规范
 

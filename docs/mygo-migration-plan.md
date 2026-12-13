@@ -59,6 +59,9 @@ notify.go             0.8 KB  -> 0.3 KB
 
 ### 阶段 A(推荐先做,1–2 个版本周期)
 
+> 实施时走得更彻底:本地 HTTP 端口一并去掉(见 §8 实施记录),
+> 下面这张图保留为「最小改动版」的原始设计,便于对照。
+
 ```
 main.go ─ CLI 路径(--fetch/--notify/--from-json/...):不初始化 mygo,行为不变
         └ 桌面路径:
@@ -121,6 +124,9 @@ page: 移除 /*__DATA__*/ 注入与 EventSource,改用生成的 mygo.ts 客户�
 - **决策点**:S1 通过 → 走阶段 A;S1 失败 → 直接进阶段 B(窗口 + 自定义协议 + 绑定),SSE 换成 `OnClosed`。
 
 ### 阶段 1:外壳替换(3–5 人日)
+
+> 实际执行结果见 §8,下表是当时的计划,差异主要有三处:删掉端口、
+> 删掉 SSE、多改了「外站链接交给系统浏览器」。
 
 改动清单:
 
@@ -197,7 +203,45 @@ page: 移除 /*__DATA__*/ 注入与 EventSource,改用生成的 mygo.ts 客户�
 
 ---
 
-## 8. 一页版时间线
+## 8. 实施记录(阶段 A,已完成)
+
+实际情况:阶段 A 比原计划走得更彻底——直接把「本地 HTTP 端口」也去掉了,
+即阶段 A 与阶段 B 的**外壳部分**合并完成,只剩「页面改成绑定调用」没做
+(也没必要做:`fetch("/api/…")` 在自定义协议下同源照常工作)。
+
+### 落地内容
+
+| 模块 | 现状 |
+|---|---|
+| 页面入口 | `mygo.Protocol.Handle("mygo", newMux())`:页面与 `/api/*` 同走 `mygo://localhost`(Windows 上 `http://mygo.localhost`),**不再监听 8765-8769** |
+| 窗口 | `mygo.NewWindow`(`/`、`/settings`),`StateKey` 记住位置大小;换过显示器/缩放后由 `fitOnScreen` 收回工作区 |
+| 托盘 | `mygo.NewTray` + 菜单(打开窗口 / 设置… / 退出),左键单击打开窗口;图标只留一张 64px PNG |
+| 单实例 / `--quit` | `RequestSingleInstanceLock` + `OnSecondInstance`;`--quit` 通过单实例通道转交,不依赖端口 |
+| 窗口存活 | 窗口 `OnClose`/`OnClosed` 回调(`watchWindow`),SSE 计数看门狗删除 |
+| 外站链接 | `keepAppNavigation`:`target="_blank"`/`window.open` 与当前窗口的跳转都交给系统浏览器 |
+| 前端 | 仅删掉三处 `new EventSource('/api/live')`,其余脚本零改动 |
+| 删除的代码 | `desktop.go`(整体)、`platform_windows.go` 的窗口枚举/HICON/互斥量(约 380 行)、`/api/live`、`/api/open`、`/api/quit`、`probeApp` 与它的测试、`tray_icon_test.go`、`energye/systray` 依赖 |
+| 依赖 | `github.com/egoist/mygo v1.0.0-beta.12`(固定版本);移除 `energye/systray`、`godbus` |
+
+### 实测结果(本机 Win11 4K@250%)
+
+- `go build` 产物 11.0 MB(迁移前 9.4 MB),冷启动即出窗口,主进程空载约 40 MB;
+- 速查页在 WebView2 里完整渲染,`fetch("/api/data")`、倒计时、筛选、忽略全部正常;
+- 关闭窗口 → 隐藏到托盘(日志「速查窗口已最小化到托盘」,进程存活);
+- 再次双击 exe → 命令行转交,隐藏的窗口被叫回(进程仍只有一个);
+- `--quit` → 打印「已通知服务退出」,进程退出;
+- `--from-json`、`--fetch`(真实抓取 16 门课 / 乐学 / 深度扫描 / 智慧树)均照常通过;
+- `go vet`、`go test -short`、`GOOS=linux go build` 均通过。
+
+### 仍未覆盖 / 后续
+
+- 托盘右键菜单与「设置…」窗口只做了启动与日志验证,需要在实机上点一遍
+  (菜单项来自 mygo,点击路径与旧版一致:打开/前置窗口);
+- `--notify`(计划任务)仍走 PowerShell 气泡,mygo 通知未启用(需要 app 事件循环);
+- 安装包仍是 Inno Setup;`mygo build` 的 NSIS + 自动更新留到独立版本;
+- mygo 为 beta:升级需单独提交,并重跑上面的实测清单。
+
+## 9. 一页版时间线
 
 ```
 W1  阶段 0  Spike + 报告 + 决策(2–3d)

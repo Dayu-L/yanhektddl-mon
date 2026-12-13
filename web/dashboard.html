@@ -627,7 +627,6 @@ refreshBtn.addEventListener("click", async () => {
 
 // 窗口存活探测:服务凭所有窗口的这条长连接判断"还有人在用";
 // 关闭后是否退出由设置页的「关闭窗口时」决定。
-new EventSource('/api/live');
 
 // 登录失效横幅:保温 ping / 刷新探明会话失效时提示重登。
 // 状态本身由服务端维护,这里每 5 分钟对一次(保温 ping 也是分钟级)

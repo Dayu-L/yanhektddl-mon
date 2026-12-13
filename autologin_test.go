@@ -245,7 +245,7 @@ func TestAutoLoginStateMessages(t *testing.T) {
 // 只用 GET 契约验证:POST 会顺带同步计划任务(安装/删除真实任务),
 // 不适合在单测里跑。
 func TestSettingsViewAPIExposesNoCipher(t *testing.T) {
-	srv := httptest.NewServer(newMux(portFirst))
+	srv := httptest.NewServer(newMux())
 	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/api/settings")

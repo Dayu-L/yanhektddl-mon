@@ -63,7 +63,7 @@ func TestIgnoreUIE2E(t *testing.T) {
 		t.Fatalf("写测试快照失败:%v", err)
 	}
 
-	srv := httptest.NewServer(newMux(portFirst))
+	srv := httptest.NewServer(newMux())
 	defer srv.Close()
 
 	s, err := openBrowser(false)

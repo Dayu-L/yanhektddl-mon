@@ -24,7 +24,7 @@ func TestIgnoreAPI(t *testing.T) {
 		}
 	})
 
-	srv := httptest.NewServer(newMux(portFirst))
+	srv := httptest.NewServer(newMux())
 	defer srv.Close()
 
 	post := func(body string) *http.Response {
@@ -141,7 +141,7 @@ func TestLoginStateAPI(t *testing.T) {
 		loginStatusMu.Unlock()
 	})
 
-	srv := httptest.NewServer(newMux(portFirst))
+	srv := httptest.NewServer(newMux())
 	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/api/login-state")
@@ -208,7 +208,7 @@ func TestSharedStylesheet(t *testing.T) {
 		t.Fatalf("app.css 应显式声明层顺序")
 	}
 
-	srv := httptest.NewServer(newMux(portFirst))
+	srv := httptest.NewServer(newMux())
 	defer srv.Close()
 
 	resp, err := http.Get(srv.URL + "/app.css")
@@ -232,7 +232,7 @@ func TestSharedStylesheet(t *testing.T) {
 // /api/refresh:已有刷新在跑时不能排队(同一 profile 只能有一个浏览器),
 // 直接回 409;深扫/GitHub 深度入口靠 body {"deep":true} 区分。
 func TestRefreshBusyGuard(t *testing.T) {
-	srv := httptest.NewServer(newMux(portFirst))
+	srv := httptest.NewServer(newMux())
 	defer srv.Close()
 
 	// 占用刷新位(不真正启动抓取)

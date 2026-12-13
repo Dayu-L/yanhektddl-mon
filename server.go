@@ -197,13 +197,16 @@ func sendJSON(w http.ResponseWriter, code int, v interface{}) {
 	w.Write(j)
 }
 
+// appMarker 写进 /api/status 的身份标记,便于外部脚本/旧版客户端识别本程序。
+const appMarker = "yanhektddl"
+
 func sendText(w http.ResponseWriter, code int, s string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.WriteHeader(code)
 	w.Write([]byte(s))
 }
 
-func newMux(port int) http.Handler {
+func newMux() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
@@ -251,9 +254,7 @@ func newMux(port int) http.Handler {
 		w.Header().Set("Cache-Control", "no-store") // 与页面同寿:升级 exe 后立刻生效
 		w.Write([]byte(appCSS))
 	})
-	// 256px PNG 图标:同时供 <link rel=icon sizes=256> 使用。
-	// Edge --app 窗口的任务栏按钮图标取自站点 favicon,声明大尺寸 PNG
-	// 可让 Chromium 用它做光栅化源,避免任务栏图标发糊。
+	// 256px PNG 图标:供 <link rel=icon sizes=256> 使用(高 DPI 下 favicon 更清楚)。
 	mux.HandleFunc("/icon256.png", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "image/png")
 		w.Header().Set("Cache-Control", "max-age=86400")
@@ -405,123 +406,7 @@ func newMux(port int) http.Handler {
 		logger.Printf("[忽略] %s -> %v", in.Key, in.Ignored)
 		sendJSON(w, 200, map[string]bool{"ok": true})
 	})
-	// 窗口存活探测:页面 EventSource 长连接,全部断开 -> 服务自动退出
-	mux.HandleFunc("/api/live", liveServe)
-	// 叫出窗口:重复启动 exe 时,新进程请求已有实例打开速查窗口后自己退出
-	mux.HandleFunc("/api/open", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			sendText(w, 404, "not found")
-			return
-		}
-		go openWindow(port)
-		sendJSON(w, 200, map[string]bool{"ok": true})
-	})
-	// 手动退出(--quit):本机任意进程 POST 即可让服务优雅退出
-	mux.HandleFunc("/api/quit", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			sendText(w, 404, "not found")
-			return
-		}
-		sendJSON(w, 200, map[string]bool{"ok": true})
-		logger.Printf(">> 收到退出请求,服务即将退出")
-		go func() {
-			time.Sleep(300 * time.Millisecond)
-			quitFromWatchdog()
-		}()
-	})
 	return mux
-}
-
-// ---------------------------------------------------------------- 窗口存活监控
-// 桌面服务进程已脱离控制台,用户没有任何 GUI 手段感知/关闭它;因此把
-// 「关闭速查窗口」定义为退出语义:页面用 EventSource 维持长连接(SSE,
-// 不受浏览器后台节流影响),所有窗口断开后服务自动退出。
-
-var live struct {
-	mu       sync.Mutex
-	n        int
-	ever     bool
-	lastSeen time.Time
-	started  time.Time
-}
-
-func liveServe(w http.ResponseWriter, r *http.Request) {
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		sendText(w, 500, "streaming unsupported")
-		return
-	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(200)
-	flusher.Flush()
-
-	live.mu.Lock()
-	live.n++
-	live.ever = true
-	live.lastSeen = time.Now()
-	live.mu.Unlock()
-	defer func() {
-		live.mu.Lock()
-		live.n--
-		if live.n == 0 {
-			live.lastSeen = time.Now()
-		}
-		live.mu.Unlock()
-	}()
-
-	// 周期写注释行保活:连接死亡时写失败 -> 本协程退出 -> 计数减一
-	tick := time.NewTicker(10 * time.Second)
-	defer tick.Stop()
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-tick.C:
-			if _, err := w.Write([]byte(": keepalive\n\n")); err != nil {
-				return
-			}
-			flusher.Flush()
-		}
-	}
-}
-
-// startLivenessWatchdog 存活看门狗。
-//
-// 普通模式(forceExit=false)只在设置选择“关闭即退出”时生效;选择
-// “最小化到托盘”时窗口全关也保持服务运行。forceExit=true 用于托盘
-// 创建失败的兜底:此时没有托盘入口,窗口全关必须退出。
-func startLivenessWatchdog(forceExit bool) {
-	live.mu.Lock()
-	live.started = time.Now()
-	live.mu.Unlock()
-	go func() {
-		for {
-			time.Sleep(5 * time.Second)
-			live.mu.Lock()
-			n, ever := live.n, live.ever
-			idle := time.Since(live.lastSeen)
-			age := time.Since(live.started)
-			live.mu.Unlock()
-
-			if n > 0 {
-				continue
-			}
-			if !forceExit && currentSettings().CloseBehavior != closeBehaviorExit {
-				continue // 最小化到托盘:窗口关闭不退出
-			}
-			if !ever && age < 60*time.Second {
-				continue // 尚无窗口连上:留 60s 给 Edge 首次弹窗
-			}
-			if loginBusy() || refreshRunning() || keepAliveBusy.Load() {
-				continue // 登录/刷新/保温 ping 进行中:等它干完再退
-			}
-			if idle > 20*time.Second {
-				logger.Printf(">> 所有速查窗口已关闭,按设置退出服务")
-				quitFromWatchdog()
-			}
-		}
-	}()
 }
 
 func refreshRunning() bool {

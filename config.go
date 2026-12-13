@@ -18,8 +18,6 @@ const (
 	eclassHome = eclassBase + "/user/index#/"
 
 	loginWait = 10 * time.Minute // 等待人工登录的最长时间
-	portFirst = 8765             // 本地服务端口范围
-	portLast  = 8769
 	taskName  = "YanhektDDLMonitor"
 	exeName   = "yanhektddl.exe"
 )
