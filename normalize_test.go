@@ -88,15 +88,15 @@ func TestNormalizeItemStatus(t *testing.T) {
 // 跳转地址:乐学按新前端路由拼,智慧树用接口给的;都必须是可直接打开的最终地址。
 func TestNormalizeItemURL(t *testing.T) {
 	hw := normalizeItem(Item{Zy: "22708", Kind: kindHomework, ID: 8489}, nil)
-	if want := eclassBase + "/en/course/22708/homework/8489/content"; hw.URL != want {
+	if want := eclassBase + "/zh-Hans/course/22708/homework/8489/content"; hw.URL != want {
 		t.Fatalf("作业链接不符:\n got %s\nwant %s", hw.URL, want)
 	}
 	ex := normalizeItem(Item{Zy: "22708", Kind: "exam", ID: 777}, nil)
-	if want := eclassBase + "/en/course/22708/exam/777/content"; ex.URL != want {
+	if want := eclassBase + "/zh-Hans/course/22708/exam/777/content"; ex.URL != want {
 		t.Fatalf("考试链接不符:\n got %s\nwant %s", ex.URL, want)
 	}
 	qn := normalizeItem(Item{Zy: "22708", Kind: kindQuestionnaire, ID: 42}, nil)
-	if want := eclassBase + "/en/course/22708/activity/questionnaire/42"; qn.URL != want {
+	if want := eclassBase + "/zh-Hans/course/22708/activity/questionnaire/42"; qn.URL != want {
 		t.Fatalf("问卷链接不符:\n got %s\nwant %s", qn.URL, want)
 	}
 	// 已带地址的不覆盖
@@ -167,7 +167,7 @@ func TestBuildReportLegacySnapshot(t *testing.T) {
 	if hw.Status != statusUndone || hw.Kind != "作业" {
 		t.Fatalf("老快照应正常归一(状态 %q / 类型 %q)", hw.Status, hw.Kind)
 	}
-	if want := eclassBase + "/en/course/22532/homework/7/content"; hw.URL != want {
+	if want := eclassBase + "/zh-Hans/course/22532/homework/7/content"; hw.URL != want {
 		t.Fatalf("老快照应补出链接:%s", hw.URL)
 	}
 	if hw.End.Location() != TZ || hw.End.Format(endLayout) == "" {
@@ -186,7 +186,7 @@ func TestBuildReportLegacySnapshot(t *testing.T) {
 	if exam.Kind != "考试/测验" {
 		t.Fatalf("考试类型中文名应为「考试/测验」,实际 %q", exam.Kind)
 	}
-	if exam.URL != eclassBase+"/en/course/22532/exam/8/content" {
+	if exam.URL != eclassBase+"/zh-Hans/course/22532/exam/8/content" {
 		t.Fatalf("考试链接不符:%s", exam.URL)
 	}
 }

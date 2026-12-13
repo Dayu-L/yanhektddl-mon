@@ -18,7 +18,13 @@ const (
 	// /{lang}/course/{zy}/homework/{id}/content 这样的真实路径。
 	// 实测与字段对照见 docs/zy-cdc-api.md。
 	eclassBase = "https://zy-cdc.bit.edu.cn"
-	eclassLang = "en" // 新版前端只认 en 一个语言前缀(/zh-CN 会被当成路径段 404)
+	// eclassLang 前端路由的语言前缀。用户界面默认是简体中文(zh-Hans),
+	// 指向 /en/* 会把人带到英文界面。实测(2026-12):
+	//   /zh-Hans/course/... -> 307 /zh-Hans/login?next=...(前缀被保留)
+	//   /en/course/...      -> 307 /en/login?next=...
+	//   /zh-CN/course/...   -> 307 /login?next=...(/zh-CN 不被识别,前缀被丢掉)
+	// 所以只用 zh-Hans。
+	eclassLang = "zh-Hans"
 	eclassHome = eclassBase + "/" + eclassLang + "/login"
 
 	// eclassWork 抓取前打开的工作页:同域 200(JSON),且受鉴权保护 ——

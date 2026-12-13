@@ -98,7 +98,7 @@ C+ 只用多 38 KB 就换回考试描述,因此**现行实现恒定用 C+**(全�
 | 落地页 | 导航耗时 |
 |---|---|
 | `zy-eclass/user/index#/`(现网) | 0.8–1.3 s |
-| `zy-cdc/en/login` | 2.9–8.4 s |
+| `zy-cdc/{lang}/login`(en / zh-Hans) | 2.9–8.4 s |
 | `zy-cdc/manifest.json`(静态 JSON) | 47–71 ms |
 | `zy-cdc/api/user`(JSON,且**受鉴权保护**) | 79–88 ms |
 
@@ -110,7 +110,10 @@ C+ 只用多 38 KB 就换回考试描述,因此**现行实现恒定用 C+**(全�
 
 1. **换端点**:每门课固定 4 个请求 —— `homework-activities` / `questionnaire-list` /
    `exams` / `submitted-exams`,逐条详情与 `activities` 全部删掉(页面/视频噪音同时消失)。
-2. **换域名**:`eclassBase` = `https://zy-cdc.bit.edu.cn`,`eclassLang` = `en`。
+2. **换域名**:`eclassBase` = `https://zy-cdc.bit.edu.cn`,`eclassLang` = `zh-Hans`。
+   语言前缀只影响前端路由(以及跳转链接把人带到哪个语言界面),`/api/*` 与它无关。
+   实测(2026-12):`/zh-Hans/...` 与 `/en/...` 都是有效前缀(307 → `/{lang}/login?next=...`,
+   前缀保留);`/zh-CN/...` 不被识别(307 → `/login`,前缀被丢掉)。默认用简体中文 `zh-Hans`。
 3. **落地页**:纯 HTTP 路径不需要页面;浏览器路径用 `/api/user`(80 ms 且受鉴权保护)。
 4. **扫描模式**:浅扫已删除,全量扫描是唯一模式(见 `AGENTS.md` 的"只有一种扫描模式")。
 
@@ -209,8 +212,9 @@ zy-cdc /api/todos
 | 页面/材料 | `/{lang}/course/{zy}/activity/{page,material}/{id}` | ✅ |
 | 论坛 | `/{lang}/course/{zy}/forum/category/{catId}/content?activityId={id}` | 前端链接样本 |
 
-`{lang}` 只能是 `en`:该部署的前端中间件只把 `en` 当语言前缀,`/zh-CN`、`/zh`、`/zh-TW`
-都被当成路径段,会被改写成 `/en/zh-CN/...` 然后 404。
+`{lang}` 只认部署里启用的语言:实测 `en`、`zh-Hans`、`zh-Hant` 都是有效前缀;
+`/zh-CN`、`/zh`、`/zh-TW` 不被识别(307 到 `/login`,语言前缀被丢掉)。
+程序统一用 `zh-Hans`(简体中文界面),早期版本用 `en` 会把人带到英文界面。
 
 ## 7. 已落地
 
@@ -230,7 +234,8 @@ zy-cdc /api/todos
 
 实跑验证:`./yanhektddl.exe --fetch` → 乐学 15 门课 59 条
 (作业 39 / 考试 19 / 问卷 1,已完成 29 + 14),与换端点前完全一致;报告里的链接
-形如 `https://zy-cdc.bit.edu.cn/en/course/22532/homework/9864/content`。
+形如 `https://zy-cdc.bit.edu.cn/zh-Hans/course/22532/homework/9864/content`
+(早期版本给的是 `/en/…`,会把用户带到英文界面;任务内容与 `/{lang}/` 无关)。
 
 ## 8. 复现方法
 
