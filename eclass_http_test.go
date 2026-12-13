@@ -1,19 +1,23 @@
 package main
 
 import (
+	"net/http"
+	"net/url"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // withTempSettings 把设置文件指到临时目录,避免测试动到真实的 settings.json。
 func withTempSettings(t *testing.T) {
 	t.Helper()
 	oldPath := settingsJSON
-	oldMem := eclassCookieMem.cookie
-	oldLoaded := eclassCookieMem.loaded
+	oldJar := sessionJarState.jar
+	oldLoaded := sessionJarState.loaded
 	settingsJSON = filepath.Join(t.TempDir(), "settings.json")
-	eclassCookieMem.cookie, eclassCookieMem.loaded = "", false
+	sessionJarState.jar, sessionJarState.loaded = nil, false
 	// currentSettings 有 sync.Once 缓存,测试里要让它重新读临时文件
 	settingsOnce = sync.Once{}
 	if err := writeSettings(defaultSettings()); err != nil {
@@ -21,39 +25,90 @@ func withTempSettings(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		settingsJSON = oldPath
-		eclassCookieMem.cookie, eclassCookieMem.loaded = oldMem, oldLoaded
+		sessionJarState.jar, sessionJarState.loaded = oldJar, oldLoaded
 		settingsOnce = sync.Once{}
 		currentSettings() // 重新读回真实设置,别让后面的测试拿到临时值
 	})
 }
 
-// 会话 cookie 要走 DPAPI 加密后落盘:同一台机器读得回来,明文不出现。
-func TestEclassCookieRoundTrip(t *testing.T) {
+// 会话 cookie 罐:DPAPI 加密落盘、按域名分发、新 cookie 自动覆盖、过期不再发。
+func TestSessionCookieRoundTrip(t *testing.T) {
 	withTempSettings(t)
-	const cookie = "session=V2-abc.def"
 
-	if got := savedEclassCookie(); got != "" {
-		t.Fatalf("初始应没有 cookie,实际 %q", got)
-	}
-	storeEclassCookie(cookie)
+	jar := sessionCookies()
+	jar.SetCookies(mustURL(t, "https://zy-cdc.bit.edu.cn/api/user"), []*http.Cookie{
+		{Name: "session", Value: "V2-abc", Path: "/"},
+	})
+	jar.SetCookies(mustURL(t, "https://sso.bit.edu.cn/cas/login"), []*http.Cookie{
+		{Name: "SESSION", Value: "sso-1", Path: "/cas/"},
+	})
+	saveSessionCookies()
 
-	// 落盘的是密文:重新从磁盘读(清掉内存缓存)也要还原成明文
-	eclassCookieMem.cookie, eclassCookieMem.loaded = "", false
-	if got := savedEclassCookie(); got != cookie {
-		t.Fatalf("读回的 cookie 不符:%q", got)
-	}
-	if enc := currentSettings().EclassCookieEnc; enc == "" || enc == cookie {
+	if enc := currentSettings().SessionCookiesEnc; enc == "" || strings.Contains(enc, "V2-abc") {
 		t.Fatalf("落盘的应是密文,实际 %q", enc)
 	}
 
-	forgetEclassCookie()
-	eclassCookieMem.cookie, eclassCookieMem.loaded = "", false
-	if got := savedEclassCookie(); got != "" {
-		t.Fatalf("清掉后应读不到 cookie,实际 %q", got)
+	// 换个进程视角:清掉内存罐,从磁盘读回来
+	sessionJarState.jar, sessionJarState.loaded = nil, false
+	got := sessionCookies()
+	if h := got.header(mustURL(t, "https://zy-cdc.bit.edu.cn/api/todos")); h != "session=V2-abc" {
+		t.Fatalf("乐学请求只该带自己的 cookie,实际 %q", h)
 	}
-	if enc := currentSettings().EclassCookieEnc; enc != "" {
-		t.Fatalf("清掉后设置里也不该留着密文:%q", enc)
+	if h := got.header(mustURL(t, "https://sso.bit.edu.cn/cas/serviceValidate")); h != "SESSION=sso-1" {
+		t.Fatalf("统一身份认证请求该带自己的 cookie,实际 %q", h)
 	}
+	// 域不匹配就不该带出去
+	if h := got.header(mustURL(t, "https://zy-eclass.bit.edu.cn/api/todos")); h != "" {
+		t.Fatalf("host-only cookie 不该发给别的域名,实际 %q", h)
+	}
+
+	// 服务端续期回来的同名 cookie 要覆盖旧的
+	got.SetCookies(mustURL(t, "https://zy-cdc.bit.edu.cn/api/user"), []*http.Cookie{
+		{Name: "session", Value: "V2-new", Path: "/"},
+	})
+	if h := got.header(mustURL(t, "https://zy-cdc.bit.edu.cn/api/todos")); h != "session=V2-new" {
+		t.Fatalf("应覆盖成新值,实际 %q", h)
+	}
+
+	clearSessionCookies()
+	sessionJarState.jar, sessionJarState.loaded = nil, false
+	if len(sessionCookies().snapshot()) != 0 {
+		t.Fatal("清空后应读不到任何 cookie")
+	}
+}
+
+// 服务端删 cookie(Max-Age<0)要真的删掉。
+func TestSessionJarDropCookie(t *testing.T) {
+	jar := newSessionJar(nil)
+	u := mustURL(t, "https://zy-cdc.bit.edu.cn/")
+	jar.SetCookies(u, []*http.Cookie{{Name: "role_token", Value: "x", Path: "/"}})
+	if len(jar.snapshot()) != 1 {
+		t.Fatalf("应写入 1 个 cookie,实际 %d", len(jar.snapshot()))
+	}
+	jar.SetCookies(u, []*http.Cookie{{Name: "role_token", Value: "", Path: "/", MaxAge: -1}})
+	if len(jar.snapshot()) != 0 {
+		t.Fatalf("应删掉该 cookie,实际 %d", len(jar.snapshot()))
+	}
+}
+
+// 过期的 cookie 不再发给服务端。
+func TestSessionJarExpired(t *testing.T) {
+	jar := newSessionJar([]storedCookie{{
+		Name: "session", Value: "old", Domain: "zy-cdc.bit.edu.cn", Path: "/",
+		Expires: time.Now().Add(-time.Hour).Unix(),
+	}})
+	if h := jar.header(mustURL(t, "https://zy-cdc.bit.edu.cn/api/todos")); h != "" {
+		t.Fatalf("过期 cookie 不该再发,实际 %q", h)
+	}
+}
+
+func mustURL(t *testing.T, s string) *url.URL {
+	t.Helper()
+	u, err := url.Parse(s)
+	if err != nil {
+		t.Fatalf("解析 URL 失败:%v", err)
+	}
+	return u
 }
 
 // /api/todos 的解析:课程名课号由待办自带,course_id 为 0 的条目要丢掉。

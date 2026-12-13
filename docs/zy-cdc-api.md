@@ -127,20 +127,43 @@ C+ 只用多 38 KB 就换回考试描述,推荐它。
 
 ## 5. 纯 HTTP 采集：深扫不必开浏览器（实测）
 
-结论：**能，而且只差一个 cookie。** 深扫可以完全脱离浏览器，在 Go 里用 `net/http`
-并发打完 61 个请求。
+结论：**能，而且只差 cookie。** 乐学深扫与延河课堂课程表都可以完全脱离浏览器，
+在 Go 里用 `net/http` 并发打。两个平台共用一份 cookie 罐(`session_jar.go`)。
 
 ### 凭据边界
 
 | 问题 | 实测结论 |
 |---|---|
-| 需要哪些 cookie | **只要 `session` 一个**（HttpOnly，域 `zy-cdc.bit.edu.cn`，约 24 小时） |
-| 需要浏览器 UA / Referer 吗 | 不需要。带 Go 默认 UA、不带 Referer 也能取到全量数据 |
-| 取回的数据一致吗 | 一致。61 请求 / 274,924 字节、59 条任务，与浏览器内 fetch 逐字节相同 |
-| session 过期后能纯 HTTP 续期吗 | **不能**。无 `session` 时链路是 `/api` → `zy-identity`(Keycloak CAS) → `sso.bit.edu.cn`，最终拿回登录页 HTML(200, 32,942 B) —— Keycloak 的 SSO cookie 是会话级的，浏览器关掉就没了；那段登录要在页面里做 JS 加密 + 风控参数，纯 HTTP 复刻不了 |
+| 乐学需要哪些 cookie | 业务请求只需 `session`（HttpOnly，约 24 小时）；另有 `id_token`/`oid`/`uid`/`role_token`，其中 `role_token` 会被服务端不断轮换 |
+| 延河课堂需要哪些 cookie | `PHPSESSID` + `_csrf`（session 级）+ `JWTUser` / `_token` / `login_cmc_*` 一组；**只存 PHPSESSID 不够**，所以整罐存 |
+| 需要浏览器 UA / Referer 吗 | 不需要。带 Go 默认 UA、不带 Referer 也能取到全量数据（延河那边要 `x-requested-with: XMLHttpRequest`，与网页里一模一样） |
+| 取回的数据一致吗 | 一致。乐学 61 请求 / 274,924 字节 / 59 条任务，与浏览器内 fetch 逐字节相同；延河 16 门课 |
+| cookie 失效后能纯 HTTP 续期吗 | **看情况**：见下一节 |
 
-所以设计成：cookie 有效 → 纯 HTTP；失效 → 回落到浏览器会话（那里有自动登录/登录向导），
-成功后再把新 cookie 存回来。
+### 关于「纯 HTTP 自动续期」
+
+先把重定向链量清楚（`/api/todos` 无 session 时）：
+
+```
+zy-cdc /api/todos
+  → 302 zy-identity/auth/realms/bit/protocol/cas/login?service=...
+  → 303 .../broker/cas-client/login?session_code=...
+  → 303 sso.bit.edu.cn/cas/login?service=...          ← 锐捷 SAM+ 的 Angular 登录页
+```
+
+- 这条链**纯重定向**，只要罐里还有 Keycloak(`KEYCLOAK_IDENTITY`)与
+  `sso.bit.edu.cn`(`SESSION`)那几层 cookie，走完就能拿到新 `session` ——
+  即**不开浏览器的静默续期**。实现里 `newSessionClient()` 默认跟随重定向（≤12 跳），
+  每跳经过 cookie 罐，所以续期回来的新 cookie 会被自动收下并落盘。
+- **但重写登录表单不值得**：`sso.bit.edu.cn` 是 Angular SPA，靠动态加载的
+  `public/utils/loginNew.js` 做密码加密，还带设备指纹/风控参数；延河课堂另外还要
+  图形验证码。这类东西一旦改版就失效，而且等于绕过学校的风控。所以：
+  **密码登录继续交给浏览器，登录成功一次就把整罐 cookie（含 SSO 层）存下来**，
+  之后能纯 HTTP 走多久走多久，走不通了再回浏览器登录。
+- 前提是 SSO 那层仍然记得我们。Keycloak 的 SSO 会话有空闲超时（默认 30 分钟级），
+  而保温 ping 打的是业务接口、不会碰 SSO —— 所以「放两天再打开」这种场景仍会
+  退化成需要登录。想彻底不登录，得有意识地周期性触碰 CAS 端点，
+  实测成本与副作用（每次发新 ticket）还没验证，暂不做。
 
 ### 成本对比（同一台机器、同一份数据）
 
@@ -151,18 +174,25 @@ C+ 只用多 38 KB 就换回考试描述,推荐它。
 | **纯 Go 深扫，workers=16** | 61 | 274,924 | 1.6–2.0 s（偶发 4.8 s 抖动，服务端时延主导） |
 | 纯 Go 快路径 `/api/todos` | 1 | 2,658 | 0.16 s |
 | 纯 Go 快路径 + 9 条详情（补描述/提交数） | 10 | 约 50 KB | 0.5–0.8 s |
+| 纯 Go 延河课堂课程表（关掉浏览器后测得） | 1 | 约 30 KB | 0.79 s（16 门课） |
 
 并发扫描的收益集中在 8→16：workers 4 约 2.4 s、8 约 2.1 s、16 约 1.1–1.2 s（46 请求基准）、
 32 再快约 10%，但服务端抖动比这点差距更大，所以取 16。
 
-### 实现（`eclass_http.go`）
+### 实现（`session_jar.go` + `eclass_http.go` + `aita_http.go`）
 
-- `eclassClient`：`net/http` + 只带 `session`；`CheckRedirect` 停在第一跳 302，
-  把「302/401/200 但 content-type 非 json」统一判成 `errEclassNotLoggedIn`，
-  网络错误则是另一类（不该丢 cookie）。
-- 会话 cookie 存进 `settings.json` 的 `eclass_cookie_enc`（DPAPI 加密，与密码同法），
-  进程内再缓存一份明文；`storeEclassCookie` / `forgetEclassCookie` 会同步内存设置副本，
-  避免设置页保存时把它覆盖掉。
+- `session_jar.go`：自己实现 `http.CookieJar`（域名/路径/有效期匹配，`Set-Cookie`
+  自动收下、`Max-Age<0` 自动删），整罐 JSON 经 DPAPI 加密进 `settings.json` 的
+  `session_cookies_enc`；`captureCookiesFromBrowser` 用 CDP `Network.getCookies`
+  把浏览器里的 cookie 全收进罐（含 CAS/Keycloak 层），之后纯 HTTP 就能连着续期。
+  落盘比较的是**明文 JSON**（DPAPI 每次密文都不同），内容没变就不写盘 —— 服务端几乎
+  每个响应都带 `Set-Cookie`（`role_token` 轮换），不比较会刷几十次盘和几十行日志。
+- `eclass_http.go`：`net/http` + 跟随重定向（≤12 跳，每跳过罐）；
+  「401/403、302 没跟完、200 但 content-type 非 json」统一判成 `errEclassNotLoggedIn`，
+  网络错误另算（不该丢 cookie）。
+- `aita_http.go`：延河课堂课程接口（`params.result.data`），请求头与网页里一致
+  （`x-requested-with` / `accept-content-type`）；空数据也判成未登录。
+- `replaceSettingsCache` 保证程序自己改的设置与内存副本一致，不会被设置页保存覆盖。
 - 深扫 = 每课 4 个端点 + 快路径 `/api/todos`；课程表取 `/api/my-courses`，
   **不再依赖延河课堂的课程列表**（延河会话过期也能扫全）。
 - 落地顺序：`collectEclass` 先试纯 HTTP，`errEclassNotLoggedIn` 才回落浏览器；
@@ -195,6 +225,8 @@ C+ 只用多 38 KB 就换回考试描述,推荐它。
 - `browser.go` / `keepalive.go` / `loginstate.go`:抓取与保温改用 `eclassWork`。
 - `eclass_http.go` / `settings.go`:纯 HTTP 采集(优先)+ 会话 cookie 持久化(DPAPI)+
   浏览器回落;`jsCollectEclass` 保留为浏览器路径。
+- `session_jar.go` / `aita_http.go`:两个平台共用一份加密 cookie 罐(含 SSO 层),
+  延河课堂课程表也改纯 HTTP;保温每 10 分钟纯 HTTP ping 两边,不再起浏览器。
 
 实跑验证:`./yanhektddl.exe --fetch --deep` → 快路径 9 条,深扫 15 门课 59 条
 (作业 39 / 考试 19 / 问卷 1,已完成 29 + 14),与换端点前完全一致;报告里的链接

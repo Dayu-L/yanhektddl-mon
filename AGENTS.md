@@ -10,7 +10,9 @@
 yanhektddl-mon/
 ├─ main.go               # 入口:参数分发;go:embed web/ 页面
 ├─ browser.go / js.go    # 抓取:chromedp 驱动系统 Edge;平台接口 JS 片段
-├─ eclass_http.go        # 乐学纯 HTTP 采集(深扫不开浏览器)+ 会话 cookie 持久化
+├─ eclass_http.go        # 乐学纯 HTTP 采集(深扫不开浏览器)
+├─ aita_http.go          # 延河课堂纯 HTTP 采集(课程表,含课程关闭时间)
+├─ session_jar.go        # 两平台共用的加密 cookie 罐(CAS/Keycloak 层也存)
 ├─ zhihuishu.go          # 智慧树:secretStr 加密、登录探测、智慧课程(作业/考试/话题讨论)
 ├─ zhihuishu_share.go    # 智慧树共享课:recruitId 编码、Go 侧 HTTP、网关预热
 ├─ normalize.go          # 数据归一:三路来源的 end/id/kind/status/url 抹平成同一套
@@ -137,10 +139,14 @@ gh release upload v0.4.1 dist\yanhektddl-setup-0.4.1.exe -R Dayu-L/yanhektddl-mo
 `login_required` 置真,登录一律由用户主动触发(设置页单源登录 / 登录向导 / `--fetch`)。
 `collectSnapshotMode` 的 `autoLogin` 参数就是这条边界。
 
-乐学采集优先走纯 HTTP(`eclass_http.go`):`settings.json` 里的 `eclass_cookie_enc`
-是一个 DPAPI 加密的 `session` cookie,有效期内深扫 61 个请求并发打、约 2 秒且**不起浏览器**;
-失效(302/登录页 HTML)才回落到浏览器会话,成功后自动把新 cookie 存回去。改动这条链路时注意:
-「会话失效」和「网络错误」必须分开判(`isEclassAuthFailure`),只有前者才能清 cookie。
+乐学与延河课堂采集都优先走纯 HTTP(`eclass_http.go` / `aita_http.go`),凭据是
+`session_jar.go` 那份加密 cookie 罐(`settings.json` 的 `session_cookies_enc`):
+有效期内乐学深扫 61 个请求并发打、约 1-2 秒,延河课程表 1 个请求,两个平台都**不起浏览器**;
+失效才回落到浏览器会话,成功后 `captureCookiesFromBrowser` 把整罐(含 CAS/Keycloak 层)存回来。
+改动这条链路时注意三点:
+- 「会话失效」和「网络错误」必须分开判(`isEclassAuthFailure` / `errNotLoggedIn`),只有前者能清 cookie;
+- 客户端要跟随重定向(≤12 跳):乐学的静默续期就是一条 /api → Keycloak → sso 的重定向链;
+- 落盘比较必须用明文(DPAPI 每次密文都不同),否则每个带 Set-Cookie 的响应都会写一次盘。
 
 新增数据源时同步 `loginstate.go`:`recordSource` 记一份最近结论,设置页的登录状态与
 「检查登录状态」才会覆盖到它(键名在 `sourceXxx` 常量里加)。

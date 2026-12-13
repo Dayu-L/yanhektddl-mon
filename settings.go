@@ -35,10 +35,11 @@ type Settings struct {
 	SchoolSid   string `json:"school_sid,omitempty"`
 	PasswordEnc string `json:"password_enc,omitempty"`
 
-	// EclassCookieEnc 乐学会话 cookie(DPAPI 加密)。有它就能不起浏览器直接抓:
-	// 深扫 61 个请求并发打约 1 秒,而走浏览器要 3.4 秒。有效期约 24 小时,
-	// 失效后回落到浏览器会话,登录成功再写回来。
-	EclassCookieEnc string `json:"eclass_cookie_enc,omitempty"`
+	// SessionCookiesEnc 两个平台(乐学 + 延河课堂,以及它们背后的统一身份认证)
+	// 的会话 cookie,DPAPI 加密后的 JSON。有它就能不起浏览器直接抓:乐学深扫
+	// 61 个请求并发打约 1-2 秒,走浏览器要 3.4 秒;CAS/Keycloak 的 cookie 也
+	// 一并存着,乐学会话过期时还能纯 HTTP 静默续期。详见 session_jar.go。
+	SessionCookiesEnc string `json:"session_cookies_enc,omitempty"`
 }
 
 // SettingsView 给前端的只读视图:不包含任何密文,只告知「有没有存密码」。

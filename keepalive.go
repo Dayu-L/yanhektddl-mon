@@ -91,12 +91,16 @@ func startKeepAlive() {
 func pingEclass() (ok, needLogin bool) {
 	// 有保存的会话 cookie 就先纯 HTTP 探一下:通了就不用起浏览器
 	// (保温每 10 分钟一次,不起浏览器能省掉一整套 Edge 进程来回)。
-	if cookie := savedEclassCookie(); cookie != "" {
-		if _, err := newEclassClient(cookie).getJSON("/api/todos?no-intercept=true"); err == nil {
+	if len(sessionCookies().snapshot()) > 0 {
+		if _, err := newEclassClient().getJSON("/api/todos?no-intercept=true"); err == nil {
+			// 延河课堂(PHPSESSID)不活动就会失效,顺手 ping 一次;
+			// 它是可选数据源,失败只记日志,不影响保温结论。
+			if _, aerr := collectAitaHTTP(); aerr != nil {
+				logger.Printf("[保温] 延河课堂探测失败(可选数据源,忽略):%v", aerr)
+			}
 			return true, false
 		} else if errors.Is(err, errEclassNotLoggedIn) {
-			logger.Printf("[保温] 保存的乐学会话已失效")
-			forgetEclassCookie()
+			logger.Printf("[保温] 纯 HTTP 探测:乐学会话已失效")
 		} else {
 			logger.Printf("[保温] 纯 HTTP 探测失败(%v),转浏览器轻量 ping", err)
 		}
@@ -121,8 +125,8 @@ func pingEclass() (ok, needLogin bool) {
 	}
 	// 浏览器这边确认可用:存下新 cookie,下一轮又不用起了
 	if ok {
-		if cookie, cerr := eclassCookieFromBrowser(s); cerr == nil {
-			storeEclassCookie(cookie)
+		if cerr := captureCookiesFromBrowser(s); cerr != nil {
+			logger.Printf("[保温] 保存浏览器会话失败:%v", cerr)
 		}
 	}
 	return ok, needLogin

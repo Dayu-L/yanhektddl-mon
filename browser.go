@@ -442,8 +442,8 @@ func probeAita(s *browserSession) bool {
 //
 // 未登录 -> errNotLoggedIn;成功 -> 结构化结果。
 func tryCollect(s *browserSession, deep bool) (*collectResult, error) {
-	// ---- 阶段 1:延河课堂 ----
-	courses, aitaOK := fetchAitaCourses(s)
+	// ---- 阶段 1:延河课堂(有 cookie 就先纯 HTTP,不起浏览器)----
+	courses, aitaOK := collectAita(s)
 	if !aitaOK {
 		if snap, err := loadSnapshot(); err == nil && len(snap.Courses) > 0 {
 			courses = snap.Courses

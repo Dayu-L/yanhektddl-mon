@@ -12,19 +12,14 @@ package main
 //     浏览器路径(可达自动登录)接手,成功后再把新 cookie 存回来。
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/chromedp/cdproto/network"
-	"github.com/chromedp/chromedp"
 )
 
 const (
@@ -43,33 +38,26 @@ var errEclassNotLoggedIn = errors.New("乐学会话已失效")
 
 var errEclassNoCookie = errors.New("没有保存的乐学会话")
 
-// eclassClient 一组带会话的乐学请求。
+// eclassClient 一组带会话的乐学请求。凭据来自共享 cookie 罐
+// (session_jar.go),不带的话就是未登录。
 type eclassClient struct {
 	client *http.Client
-	cookie string
+	jar    *sessionJar
 }
 
-func newEclassClient(cookie string) *eclassClient {
-	return &eclassClient{
-		cookie: cookie,
-		client: &http.Client{
-			Timeout: eclassHTTPTimeout,
-			// 会话失效时服务端 302 到统一身份认证:停在这一跳,别把登录页 HTML
-			// 当成接口响应读进来。是否要重新登录由 getJSON 判定。
-			CheckRedirect: func(req *http.Request, via []*http.Request) error {
-				return http.ErrUseLastResponse
-			},
-		},
-	}
+func newEclassClient() *eclassClient {
+	return &eclassClient{client: newSessionClient(), jar: sessionCookies()}
 }
 
-// getJSON 取一个接口的 JSON。HTML/302 一律算「会话已失效」。
+// getJSON 取一个接口的 JSON。
+// 跟随重定向:会话过期时服务端会把人送去统一身份认证,拿到 ticket 后再送回来
+// —— 那条链走完(罐里有 CAS/Keycloak 凭据时)就是一次静默续期。
+// 最后落在登录页 HTML 上,才算「会话失效」。
 func (c *eclassClient) getJSON(path string) ([]byte, error) {
 	req, err := http.NewRequest(http.MethodGet, eclassBase+path, nil)
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Cookie", c.cookie)
 	req.Header.Set("Accept", "application/json, text/plain, */*")
 	req.Header.Set("Accept-Language", "zh-CN,zh;q=0.9,en;q=0.8")
 	req.Header.Set("Referer", eclassBase+"/"+eclassLang+"/home")
@@ -86,137 +74,32 @@ func (c *eclassClient) getJSON(path string) ([]byte, error) {
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
-	return io.ReadAll(resp.Body)
+	b, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	saveSessionCookies() // 续期拿回来的新 cookie 落盘
+	return b, nil
 }
 
 // isEclassAuthFailure 这个响应是不是「会话不可用」而不是业务错误。
-// 会话失效时服务端 302 到统一身份认证;跳转没跟到底时也可能拿回登录页 HTML。
+// 会话失效时服务端 302 去统一身份认证;跟完重定向也可能拿回登录页 HTML。
 func isEclassAuthFailure(status int, contentType string) bool {
-	switch status {
-	case http.StatusFound, http.StatusMovedPermanently, http.StatusTemporaryRedirect,
-		http.StatusPermanentRedirect, http.StatusUnauthorized, http.StatusForbidden:
+	switch {
+	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		return true
+	case status >= 300 && status < 400:
+		return true // 重定向没跟完(环路/跳太多)
+	case status == http.StatusOK:
+		return !strings.Contains(contentType, "json")
 	}
-	return !strings.Contains(contentType, "json")
+	return false
 }
 
 // eclassUA 与系统 Edge 一致的 UA。实测不带它也照样取到数据,带着只是不让
 // 这批请求在上游日志里显得突兀。
 const eclassUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 " +
 	"(KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36 Edg/140.0.0.0"
-
-// ---------------------------------------------------------------- 会话 cookie 存取
-
-// eclassCookieMem 进程内缓存明文 cookie,省掉每次刷新都做一次 DPAPI 解密。
-var eclassCookieMem struct {
-	mu     sync.Mutex
-	cookie string
-	loaded bool
-}
-
-// savedEclassCookie 读取保存的乐学会话 cookie(空 = 没存过)。
-func savedEclassCookie() string {
-	eclassCookieMem.mu.Lock()
-	defer eclassCookieMem.mu.Unlock()
-	if eclassCookieMem.loaded {
-		return eclassCookieMem.cookie
-	}
-	eclassCookieMem.loaded = true
-	enc := strings.TrimSpace(currentSettings().EclassCookieEnc)
-	if enc == "" {
-		return ""
-	}
-	plain, err := unprotectSecret(enc)
-	if err != nil || plain == "" {
-		// 换过机器/Windows 账户就会解不开,当作没存过,下次登录成功会重存。
-		logger.Printf("[乐学] 保存的会话 cookie 解不开(%v),当作未保存", err)
-		return ""
-	}
-	eclassCookieMem.cookie = plain
-	return plain
-}
-
-// storeEclassCookie 保存会话 cookie(DPAPI 加密,与密码同法)。
-func storeEclassCookie(cookie string) {
-	cookie = strings.TrimSpace(cookie)
-	if cookie == "" {
-		return
-	}
-	eclassCookieMem.mu.Lock()
-	same := eclassCookieMem.cookie == cookie
-	eclassCookieMem.cookie = cookie
-	eclassCookieMem.loaded = true
-	eclassCookieMem.mu.Unlock()
-	if same {
-		return
-	}
-	enc, err := protectSecret(cookie)
-	if err != nil {
-		logger.Printf("[乐学] 会话 cookie 加密失败,本次不保存:%v", err)
-		return
-	}
-	s := currentSettings()
-	if s.EclassCookieEnc == enc {
-		return
-	}
-	s.EclassCookieEnc = enc
-	replaceSettingsCache(s) // 先同步内存,免得设置页下次保存把它覆盖回旧值
-	if err := writeSettings(s); err != nil {
-		logger.Printf("[乐学] 会话 cookie 保存失败:%v", err)
-		return
-	}
-	logger.Printf("[乐学] 已保存会话 cookie,后续刷新不再启动浏览器")
-}
-
-// forgetEclassCookie 会话确认失效时清掉保存的 cookie。
-func forgetEclassCookie() {
-	eclassCookieMem.mu.Lock()
-	eclassCookieMem.cookie = ""
-	eclassCookieMem.loaded = true
-	eclassCookieMem.mu.Unlock()
-	s := currentSettings()
-	if s.EclassCookieEnc == "" {
-		return
-	}
-	s.EclassCookieEnc = ""
-	replaceSettingsCache(s)
-	if err := writeSettings(s); err != nil {
-		logger.Printf("[乐学] 清理过期会话 cookie 失败:%v", err)
-		return
-	}
-	logger.Printf("[乐学] 会话已失效,已清理保存的 cookie")
-}
-
-// eclassCookieFromBrowser 从浏览器会话里取乐学的 session cookie。
-// 这是纯 HTTP 采集的凭据来源:浏览器登录成功一次,之后不再需要它。
-func eclassCookieFromBrowser(s *browserSession) (string, error) {
-	host := eclassHost()
-	nctx, cancel := context.WithTimeout(s.tab, actionTO)
-	defer cancel()
-	res, err := chromedp.Call(nctx, network.GetCookies, network.GetCookiesParams{})
-	if err != nil {
-		return "", fmt.Errorf("读取乐学 Cookie 失败:%w", err)
-	}
-	var parts []string
-	for _, c := range res.Cookies {
-		if c.Name != "session" || !strings.Contains(c.Domain, host) {
-			continue
-		}
-		parts = append(parts, c.Name+"="+c.Value)
-	}
-	if len(parts) == 0 {
-		return "", errEclassNotLoggedIn
-	}
-	return strings.Join(parts, "; "), nil
-}
-
-// eclassHost eclassBase 的主机名(取 cookie 时按域过滤用)。
-func eclassHost() string {
-	if u, err := url.Parse(eclassBase); err == nil && u.Host != "" {
-		return u.Host
-	}
-	return "zy-cdc.bit.edu.cn"
-}
 
 // ---------------------------------------------------------------- 采集
 
@@ -230,8 +113,8 @@ type eclassCollected struct {
 
 // collectEclassHTTP 纯 HTTP 采集(不起浏览器):快路径 /api/todos,
 // deep=true 时再按方案 C+ 并行扫每门课。
-func collectEclassHTTP(cookie string, deep bool) (*eclassCollected, error) {
-	c := newEclassClient(cookie)
+func collectEclassHTTP(deep bool) (*eclassCollected, error) {
+	c := newEclassClient()
 	res := &eclassCollected{Submitted: map[string][]interface{}{}, ViaGo: true}
 	t0 := time.Now()
 
@@ -493,20 +376,19 @@ func mergeCourseTitles(dst *[]Course, more []Course) {
 
 // collectEclass 采集乐学的待办与(可选)深扫:
 //
-//   - 存了会话 cookie 且可用 -> 纯 HTTP 并发抓,**不启动浏览器**;
-//   - 没有或已失效          -> 回落到浏览器会话(原来的路径),成功后再把
-//     新 cookie 存下来,下一轮就不用再起浏览器了。
+//   - cookie 罐里有可用的乐学会话 -> 纯 HTTP 并发抓,**不启动浏览器**;
+//   - 没有或已失效(且 CAS/Keycloak 那层也救不回来) -> 回落到浏览器会话
+//     (原来的路径),成功后把 cookie 收进罐里,下一轮就不用再起浏览器了。
 //
 // 返回值里的 Courses 来自 /api/my-courses,调用方并进课程表即可。
 func collectEclass(s *browserSession, deep bool) (*eclassCollected, error) {
-	if cookie := savedEclassCookie(); cookie != "" {
-		res, err := collectEclassHTTP(cookie, deep)
+	if len(sessionCookies().snapshot()) > 0 {
+		res, err := collectEclassHTTP(deep)
 		if err == nil {
 			return res, nil
 		}
 		if errors.Is(err, errEclassNotLoggedIn) {
-			logger.Printf("[乐学] 保存的会话已失效,转浏览器会话")
-			forgetEclassCookie()
+			logger.Printf("[乐学] 纯 HTTP 采集:会话已失效(重定向链上也没拿到票),转浏览器会话")
 		} else {
 			logger.Printf("[乐学] 纯 HTTP 采集失败(%v),转浏览器会话", err)
 		}
@@ -518,9 +400,9 @@ func collectEclass(s *browserSession, deep bool) (*eclassCollected, error) {
 	if err != nil {
 		return nil, err
 	}
-	// 浏览器会话可用:把 cookie 存下来,之后的刷新就不用再起浏览器
-	if cookie, cerr := eclassCookieFromBrowser(s); cerr == nil {
-		storeEclassCookie(cookie)
+	// 浏览器会话可用:把 cookie 收进罐里,之后的刷新就不用再起浏览器
+	if cerr := captureCookiesFromBrowser(s); cerr != nil {
+		logger.Printf("[乐学] 保存浏览器会话失败:%v", cerr)
 	}
 	return res, nil
 }
