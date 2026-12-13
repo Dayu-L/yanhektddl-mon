@@ -40,6 +40,9 @@ const (
 	// 登录成功后有一次整页跳转,期间 eval 必然连续失败;按时间而不是次数判,阈值
 	// 才不随轮询间隔变化(原来是「连续 4 次」,间隔一改就变味)。
 	pollFailTO = 10 * time.Second
+	// zhsProbeEvalTO 登录轮询里单次页面探测的超时。页面弹出原生对话框时
+	// Runtime.evaluate 会挂到对话框被关掉,不能用 60 秒的默认上限。
+	zhsProbeEvalTO = 5 * time.Second
 	// idleBrowserTTL 空闲浏览器保留时长:桌面模式下用户排查完登录状态接着点刷新、
 	// 或连点两次刷新时,省掉一次 2 秒级的冷启动。命令行不复用(进程退出后残留的
 	// Edge 会一直占着 profile 锁)。
@@ -417,9 +420,25 @@ func closeIdleBrowser() {
 
 // eval 在当前页面执行 JS 表达式,返回其结果字符串(配合 EvalAwaitPromise 支持异步)
 func (s *browserSession) eval(jsExpr string) (string, error) {
-	nctx, cancel := context.WithTimeout(s.tab, actionTO)
+	return s.evalWithin(jsExpr, actionTO)
+}
+
+// evalWithin 同上,但可指定超时。
+// 用途:登录轮询这类「不能久等」的场景 —— 页面若弹出原生对话框(alert/confirm),
+// Runtime.evaluate 会一直挂到对话框被关掉,用 60s 的默认上限会把轮询拖死。
+func (s *browserSession) evalWithin(jsExpr string, timeout time.Duration) (string, error) {
+	nctx, cancel := context.WithTimeout(s.tab, timeout)
 	defer cancel()
 	return chromedp.Run(nctx, chromedp.Evaluate[string](jsExpr, chromedp.EvalAwaitPromise))
+}
+
+// pageHost 当前页面主机名(取不到就返回空串,只用于日志)。
+func (s *browserSession) pageHost() string {
+	h, err := s.evalWithin("location.hostname", 3*time.Second)
+	if err != nil {
+		return "?"
+	}
+	return h
 }
 
 // bringToFront 激活标签页(登录时把窗口带前台)
@@ -531,7 +550,7 @@ func waitLoginZhihuishu(s *browserSession, timeout time.Duration) bool {
 	fmt.Printf("    %d 秒后自动继续(不登录则跳过该数据源)\n", int(timeout.Seconds()))
 	fmt.Println("------------------------------------------------------------")
 	fmt.Println()
-	ok := pollProbeEvery(s, jsZhsLoginReady, zhsLoginEntryURL, timeout, zhsPollGap)
+	ok := pollZhsLogin(s, timeout)
 	if ok {
 		// 登录成功:顺手把整罐 cookie(含 CAS 层)收进会话罐,
 		// 之后的登录态探测与抓取就不用再开页面了。

@@ -395,9 +395,16 @@ payload: {}   # 实测同样 200
 - `Network.getCookies` **不带 `urls`** 时只返回「当前页面能看到的」cookie：页面在
   `about:blank` 时返回 0 个，`sso`/`keycloak`/智慧树那几层全丢。整罐 cookie 要用
   `Storage.getCookies`（`captureCookiesFromBrowser` / `newZhsHTTP` 已改）。
-- 浏览器里的会话 cookie 没有过期时间，存进罐时给了 7 天合成期限。
-  所以每轮采集开始前都要先 `captureCookiesFromBrowser`（只读 Cookie，不开页面，~5 ms）
-  把期限往后展，否则「超过 7 天没用过」会把有效会话误判成失效。
+- 浏览器里的会话 cookie 没有过期时间,存进罐时给了 7 天合成期限。
+  所以每轮采集开始前都要先 `captureCookiesFromBrowser`(只读 Cookie,不开页面,~5 ms)
+  把期限往后展,否则「超过 7 天没用过」会把有效会话误判成失效。
+- **登录轮询不能只看页面**:扫码/新窗口登录完成后 cookie 已经生效,但当前标签页
+  可能还停在 `login.zhihuishu.com`(跨域 fetch 不通,页面探测只会一直回 `login-page`),
+  或者登录根本是在另一个标签页里完成的。线上表现为「登录完了但窗口一直等到 120 秒超时」。
+  现在的做法是两条判据并行:页面探测 + 「只读收 cookie → 纯 HTTP 问一次」(75 ms),
+  并每 15 秒往 `server.log` 与设置页打一行进度。
+- 轮询里的 eval 用 5 秒超时而不是 60 秒:登录页弹原生对话框(alert/confirm)时
+  `Runtime.evaluate` 会一直挂到对话框被关掉。
 
 ---
 

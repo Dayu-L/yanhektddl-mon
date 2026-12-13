@@ -269,21 +269,15 @@ func zhsSecret() (string, error) {
 func zhsLoginProbe(s *browserSession) (bool, string) {
 	var why string
 	for attempt := 0; attempt < 3; attempt++ {
-		out, err := s.eval("(" + jsZhsLoginReady + ")()")
+		ok, w, err := zhsLoginProbeOnce(s)
 		if err == nil {
-			var res struct {
-				OK  bool   `json:"ok"`
-				Why string `json:"why"`
+			if ok {
+				return true, ""
 			}
-			if json.Unmarshal([]byte(out), &res) == nil {
-				if res.OK {
-					return true, ""
-				}
-				why = res.Why
-				// 登录页 / 没有用户信息:已是明确结论,不必等 JS 上下文
-				if res.Why != "" && res.Why != "not-json" {
-					return false, res.Why
-				}
+			why = w
+			// 登录页 / 没有用户信息:已是明确结论,不必等 JS 上下文
+			if w != "not-json" {
+				return false, w
 			}
 		}
 		time.Sleep(200 * time.Millisecond)
@@ -292,6 +286,94 @@ func zhsLoginProbe(s *browserSession) (bool, string) {
 		why = "no-result"
 	}
 	return false, why
+}
+
+// zhsLoginProbeOnce 执行一次页面内探测。
+// eval 用短超时:登录页偶尔会弹原生对话框(alert/confirm),那种情况下
+// Runtime.evaluate 会一直挂到对话框被关掉 —— 不能让它拖住整个登录轮询。
+func zhsLoginProbeOnce(s *browserSession) (bool, string, error) {
+	out, err := s.evalWithin("("+jsZhsLoginReady+")()", zhsProbeEvalTO)
+	if err != nil {
+		return false, "", err
+	}
+	var res struct {
+		OK  bool   `json:"ok"`
+		Why string `json:"why"`
+	}
+	if json.Unmarshal([]byte(out), &res) != nil {
+		return false, "not-json", nil
+	}
+	if res.OK {
+		return true, "", nil
+	}
+	if res.Why == "" {
+		res.Why = "no-result"
+	}
+	return false, res.Why, nil
+}
+
+// pollZhsLogin 轮询「智慧树登录完成没」,直到登录、超时或窗口被关掉。
+//
+// 两条判据一起用:
+//  1. 页面内 fetch getLoginUserInfo —— 最直接,但只在「非登录页」的智慧树域上能用
+//     (在 login.zhihuishu.com 上会被 jsZhsLoginReady 直接判成 login-page);
+//  2. 把浏览器 cookie 只读地收进会话罐(约 5ms),再用纯 HTTP 问一次(约 70ms)。
+//
+// 第 2 条不是冗余:扫码/新窗口登录完成后,cookie 已经生效,但**当前标签页很可能
+// 还停在登录页**(跨域 fetch 不通,页面探测只会一直回 login-page),
+// 或者登录根本是在另一个标签页里完成的。只看页面就会一路白等到超时 —— 实际踩到了。
+func pollZhsLogin(s *browserSession, timeout time.Duration) bool {
+	start := time.Now()
+	deadline := start.Add(timeout)
+	lastWhy := ""
+	lastNote := start
+	var failingSince time.Time
+	for time.Now().Before(deadline) {
+		ok, why, err := zhsLoginProbeOnce(s)
+		switch {
+		case err != nil:
+			// 页面正在跳转(或已被关掉):连续 pollFailTO 拿不到上下文才重开,
+			// 否则重开会把用户刚输进去的账号密码刷掉。
+			if failingSince.IsZero() {
+				failingSince = time.Now()
+			}
+			if time.Since(failingSince) >= pollFailTO {
+				if rerr := s.resetTab(); rerr == nil {
+					_ = s.navigateFast(zhsLoginEntryURL)
+					s.bringToFront()
+				}
+				failingSince = time.Time{}
+			}
+		case ok:
+			logger.Printf("[智慧树] 登录完成(页面探测)")
+			return true
+		default:
+			failingSince = time.Time{}
+			if why != lastWhy {
+				logger.Printf("[智慧树] 等待登录:%s(页面 %s)", why, s.pageHost())
+				lastWhy = why
+			}
+		}
+
+		// 会话罐判据:与页面停在哪无关,只看浏览器里的 cookie 有没有生效
+		if cerr := captureCookiesFromBrowser(s); cerr == nil {
+			if ok, sure := zhsLoginStateHTTP(); sure && ok {
+				logger.Printf("[智慧树] 登录完成(会话罐探测,页面仍在 %s)", s.pageHost())
+				return true
+			}
+		}
+		// 每 15 秒给一次进度:设置页与 server.log 都能看出「它在等,没卡死」
+		if time.Since(lastNote) >= 15*time.Second {
+			lastNote = time.Now()
+			waited := int(time.Since(start).Seconds())
+			host := s.pageHost()
+			setLoginMessage(fmt.Sprintf("等待「智慧树」登录中(已等 %d 秒,页面停在 %s)", waited, host))
+			logger.Printf("[智慧树] 等待登录中:已等 %d 秒,页面 %s,最后状态 %s", waited, host, lastWhy)
+		}
+		time.Sleep(zhsPollGap)
+	}
+	logger.Printf("[智慧树] 等待登录超时(%s),最后看到的状态:%s", timeout, lastWhy)
+	return false
 }
 
 // zhsLoginStateHTTP 用会话罐里的智慧树 cookie 纯 HTTP 探一次登录态。
