@@ -311,7 +311,12 @@ func waitLoginEclass(s *browserSession, timeout time.Duration) bool {
 	fmt.Printf("    (最长等待 %d 分钟,登录成功后会自动继续)\n", int(timeout.Minutes()))
 	fmt.Println("============================================================")
 	fmt.Println()
-	return pollProbe(s, jsTodosReady, eclassHome, timeout)
+	if pollProbe(s, jsTodosReady, eclassHome, timeout) {
+		// 人工登录成功说明凭据/账号本身没问题:清掉自动登录的失败退避
+		noteAutoLoginSuccess()
+		return true
+	}
+	return false
 }
 
 // waitLoginZhihuishu 登录向导第 2 步(可选):登录智慧树在线学堂。
@@ -402,15 +407,31 @@ func tryCollect(s *browserSession) (*collectResult, error) {
 // collectSnapshot 完整抓取一次并保存 ddl_data.json。
 // autoLogin=false 用在无人值守的场景(计划任务 --notify):会话失效时只返回错误,
 // 不弹登录窗——否则早上 9:00 会自己蹦出一个 Edge 窗口跳到统一身份认证页。
-func collectSnapshot(days int, visible, autoLogin bool) (*Snapshot, error) {
-	return collectSnapshotMode(visible, false, autoLogin)
+// loginPolicy 会话失效时的处理策略。拆成两个开关是因为「无人值守也要能自愈」
+// 和「失败后能不能弹窗等人」是两件事:
+//   - tryAuto   先在同一 headless 会话里用保存的账号密码试一次(不弹窗);
+//   - allowPrompt 自动登录不成时,是否关掉 headless 换可见窗口等人补验证码。
+// 定时巡检/后台刷新只有 tryAuto(不能弹窗,见 AGENTS.md);用户主动跑的命令行两者都开。
+type loginPolicy struct {
+	tryAuto     bool
+	allowPrompt bool
+}
+
+// policyForeground 用户主动触发的抓取(--fetch):可以自动登录,失败了也能弹窗。
+var policyForeground = loginPolicy{tryAuto: true, allowPrompt: true}
+
+// policyBackground 定时巡检:只自动登录,失败就如实记「需要登录」,绝不弹窗。
+var policyBackground = loginPolicy{tryAuto: true, allowPrompt: false}
+
+func collectSnapshot(days int, visible bool, policy loginPolicy) (*Snapshot, error) {
+	return collectSnapshotMode(visible, false, policy)
 }
 
 // collectSnapshotBackground 后台刷新专用:会话失效时只返回 errNotLoggedIn,
 // 不换成可见窗口等登录 —— 该不该登录交给设置页的单源登录决定,
 // 否则用户点一下刷新就会有个 Edge 窗口自己跳到统一身份认证页。
 func collectSnapshotBackground(days int) (*Snapshot, error) {
-	return collectSnapshotMode(false, false, false)
+	return collectSnapshotMode(false, false, policyBackground)
 }
 
 // collectSnapshotForLogin 登录向导专用:直接以可见窗口进入“等用户登录”流程。
@@ -420,10 +441,10 @@ func collectSnapshotBackground(days int) (*Snapshot, error) {
 // "chrome failed to start"(stderr 为空)。慢机器/杀软实时扫描时这个
 // 竞态窗口会放大,于是“开发机正常、别人电脑秒失败”。
 func collectSnapshotForLogin() (*Snapshot, error) {
-	return collectSnapshotMode(true, true, true)
+	return collectSnapshotMode(true, true, policyForeground)
 }
 
-func collectSnapshotMode(visible, forceLogin, autoLogin bool) (*Snapshot, error) {
+func collectSnapshotMode(visible, forceLogin bool, policy loginPolicy) (*Snapshot, error) {
 	s, err := openBrowser(visible)
 	if err != nil {
 		return nil, err
@@ -454,7 +475,7 @@ func collectSnapshotMode(visible, forceLogin, autoLogin bool) (*Snapshot, error)
 
 	res, err := tryCollect(s)
 	if err == errNotLoggedIn { // 需要人工登录:后台刷新不弹窗,只上报
-		if !autoLogin {
+		if !policy.tryAuto {
 			return nil, errNotLoggedIn
 		}
 		// 先用保存的账号在同一 headless 会话里试一次自动登录;
@@ -465,6 +486,11 @@ func collectSnapshotMode(visible, forceLogin, autoLogin bool) (*Snapshot, error)
 			res, err = tryCollect(s)
 		}
 		if err == errNotLoggedIn {
+			// 自动登录没成(或根本没有凭据):只有用户主动跑的命令行才升级为可见窗口,
+			// 定时巡检/后台刷新到这里就如实上报,绝不自己弹窗。
+			if !visible && !policy.allowPrompt {
+				return nil, errNotLoggedIn
+			}
 			if !visible {
 				s.close()
 				s = nil

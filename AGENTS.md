@@ -135,7 +135,13 @@ gh release upload v0.4.1 dist\yanhektddl-setup-0.4.1.exe -R Dayu-L/yanhektddl-mo
 
 后台流程(刷新 / 定时巡检 / 保温 ping)**不得**自己弹登录窗口:会话失效只记状态并把
 `login_required` 置真,登录一律由用户主动触发(设置页单源登录 / 登录向导 / `--fetch`)。
-`collectSnapshotMode` 的 `autoLogin` 参数就是这条边界。
+边界由 `loginPolicy{tryAuto, allowPrompt}` 两个开关表达:`tryAuto` 允许在 headless 会话里
+用保存的账号静默自愈(不弹窗,定时巡检也开),`allowPrompt` 才允许关掉 headless 换可见窗口
+等人补验证码(只有用户主动跑的命令行才有)。别再退回"一个布尔同时管两件事"的写法。
+
+自动登录被拒(账号密码不对)会落盘到 `autologin_state.json` 并按次数指数退避
+(30 分钟 → 2 小时 → 6 小时 → 封顶一天一次):保温每 10 分钟一次,没有这层退避就是
+每小时 6 次错误密码。自动登录成功 / 手动登录成功 / 重填密码都会清零。
 
 乐学采集优先走纯 HTTP(`eclass_http.go`),凭据是 `session_jar.go` 那份加密 cookie 罐
 (`settings.json` 的 `session_cookies_enc`):有效期内整轮扫描 61 个请求并发打、约 1-2 秒,

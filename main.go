@@ -154,7 +154,12 @@ func main() {
 // fetchOnce 完整抓取一次并生成报告与通知;返回是否有临期/漏交事项
 func fetchOnce(days int, visible, withNotify bool) bool {
 	// 计划任务(--notify)无人值守:会话失效不弹登录窗,改为发通知请用户去设置页处理
-	snap, err := collectSnapshot(days, visible, !withNotify)
+	// 定时巡检(--notify)也试自动登录(headless、不弹窗),只是失败后不再升级为可见窗口
+	policy := policyForeground
+	if withNotify {
+		policy = policyBackground
+	}
+	snap, err := collectSnapshot(days, visible, policy)
 	if err != nil {
 		if withNotify && (errors.Is(err, errNotLoggedIn) || strings.Contains(err.Error(), "登录")) {
 			recordSource(sourceEclass, false, "会话已失效,需要重新登录(定时巡检未自动弹窗)")

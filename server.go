@@ -283,6 +283,10 @@ func newMux() http.Handler {
 				sendJSON(w, 400, map[string]string{"error": err.Error()})
 				return
 			}
+			// 用户重填了密码/学号:清掉自动登录的失败退避,让新凭据立刻有一次机会
+			if strings.TrimSpace(in.Password) != "" || next.SchoolSid != currentSettings().SchoolSid {
+				noteAutoLoginSuccess()
+			}
 			if err := saveSettings(next); err != nil {
 				sendJSON(w, 400, map[string]string{"error": err.Error()})
 				return

@@ -279,13 +279,24 @@ func autoLoginEclass(s *browserSession, force bool) autoLoginState {
 			logger.Printf("[登录] 自动登录:上次刚试过,冷却中(还剩 %.0f 秒),跳过", left.Seconds())
 			return autoLoginOff
 		}
+		if left := autoLoginBackoff(); left > 0 {
+			// 账号密码被拒过:退避是落盘的,重启/保温都不会重置
+			logger.Printf("[登录] 自动登录:凭据此前被拒,退避中(还剩 %.0f 分钟),跳过",
+				left.Minutes())
+			return autoLoginOff
+		}
 	}
 	st := autoLoginRun(s)
 	switch st {
 	case autoLoginOK:
 		clearAutoLoginCooling()
+		noteAutoLoginSuccess()
 	case autoLoginFailed:
-		// 账号密码被拒:长时间冷却,避免用错误密码反复冲撞账号
+		// 账号密码被拒:指数退避 + 落盘,避免用错误密码反复冲撞账号
+		if d := noteAutoLoginFailure(); d > 0 {
+			logger.Printf("[登录] 自动登录:凭据被拒,%s 内不再自动尝试(手动登录或「立即测试」成功即清零)",
+				d)
+		}
 		setAutoLoginCooling(10 * time.Minute)
 	case autoLoginNeedUser:
 		// 验证码/页面不认识:短时间内没必要重试,但别耽误用户手工修好后再来
