@@ -316,7 +316,7 @@ func runSourceLogin(key string) (needRefresh bool) {
 
 // zhsCourseCount 登录成功后数一次智慧课程,仅用于给设置页一句准信。
 func zhsCourseCount(s *browserSession) (int, error) {
-	if err := s.navigate(zhsAICourseOrigin+"/", 0); err != nil {
+	if err := openZhsAIPage(s); err != nil {
 		return 0, err
 	}
 	secret, err := zhsSecret()

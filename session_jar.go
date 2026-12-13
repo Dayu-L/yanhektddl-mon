@@ -1,15 +1,18 @@
 package main
 
-// 会话凭据:按域名保存的 cookie 罐(乐学 + 它背后的北理工统一身份认证)。
+// 会话凭据:按域名保存的 cookie 罐(乐学 + 它背后的北理工统一身份认证 + 智慧树)。
 //
 // 为什么值得单独做一层:
 //   - 两个平台的接口都是纯 HTTP JSON,凭据只有一个会话 cookie;
 //   - 有了 cookie 就能完全不起浏览器(见 docs/zy-cdc-api.md 第 5 节);
 //   - 把 CAS/Keycloak 那几层的 cookie 也一并存下来,乐学的会话过期后
-//     **纯 HTTP 就能沿着重定向链静默续期**,不必再开浏览器登录。
+//     **纯 HTTP 就能沿着重定向链静默续期**,不必再开浏览器登录;
+//   - 智慧树同理:登录态就是 .zhihuishu.com 的 CAS cookie,带上它打一个
+//     getLoginUserInfo 就能判登录(实测 50-200ms),不必为此开页面。
 //
 // 存的是 JSON(DPAPI 加密后进 settings.json 的 session_cookies_enc),
-// 每条都保留域名/路径/过期时间:不同域的同名 cookie 不会互相污染。
+// 每条都保留域名/路径/过期时间:不同域的同名 cookie 不会互相污染,
+// 因此两个平台共用一个罐也互不干扰。
 
 import (
 	"context"
@@ -21,14 +24,14 @@ import (
 	"sync"
 	"time"
 
-	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/storage"
 	"github.com/chromedp/chromedp"
 )
 
-// cookieScope 我们关心的域:乐学,以及它背后的北理工统一身份认证
-// (CAS 与 Keycloak 都在这个后缀下)。域名一旦换了这里要跟着改,
-// 否则会话过期后的纯 HTTP 静默续期会退化成要人工登录。
-var cookieScope = []string{"bit.edu.cn"}
+// cookieScope 我们关心的域:乐学、它背后的北理工统一身份认证(CAS 与 Keycloak
+// 都在这个后缀下),以及智慧树。域名一旦换了这里要跟着改,否则会话过期后的
+// 纯 HTTP 静默续期会退化成要人工登录。
+var cookieScope = []string{"bit.edu.cn", "zhihuishu.com"}
 
 // storedCookie 落盘的 cookie。Expires=0 表示会话 cookie
 // (浏览器关掉就丢,我们存下来照样能在新进程里继续用)。
@@ -181,6 +184,22 @@ func inCookieScope(domain string) bool {
 	return false
 }
 
+// hasScope 罐里是否存过某个域后缀下的凭据(只看有没有,不看是否过期 ——
+// 判断「该不该试纯 HTTP」用;过期与否由服务端的应答说了算)。
+// 两个平台共用一个罐,所以乐学那边不能再用「罐非空」当判据。
+func (j *sessionJar) hasScope(suffix string) bool {
+	suffix = strings.ToLower(strings.TrimPrefix(suffix, "."))
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for _, c := range j.cookies {
+		d := strings.ToLower(strings.TrimPrefix(c.Domain, "."))
+		if d == suffix || strings.HasSuffix(d, "."+suffix) {
+			return true
+		}
+	}
+	return false
+}
+
 // ---------------------------------------------------------------- 落盘
 
 var sessionJarState struct {
@@ -279,10 +298,15 @@ func clearSessionCookies() {
 
 // captureCookiesFromBrowser 把浏览器里的会话 cookie 收进罐里,并落盘。
 // 浏览器登录成功后调用一次,之后纯 HTTP 采集与静默续期都用这份凭据。
+//
+// 用 Storage.getCookies(整个浏览器上下文)而不是 Network.getCookies:
+// 后者在新版 Edge 上不带 urls 时只返回「当前页面能看到的」cookie(实测当前页是
+// about:blank 时返回 0 个),sso/keycloak/智慧树那几层会丢;
+// 而正是那几层才能让会话过期后纯 HTTP 静默续期(见 docs/zy-cdc-api.md 第 5 节)。
 func captureCookiesFromBrowser(s *browserSession) error {
 	nctx, cancel := context.WithTimeout(s.tab, actionTO)
 	defer cancel()
-	res, err := chromedp.Call(nctx, network.GetCookies, network.GetCookiesParams{})
+	res, err := chromedp.Call(nctx, storage.GetCookies, storage.GetCookiesParams{})
 	if err != nil {
 		return fmt.Errorf("读取浏览器 Cookie 失败:%w", err)
 	}

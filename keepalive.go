@@ -91,7 +91,7 @@ func startKeepAlive() {
 func pingEclass() (ok, needLogin bool) {
 	// 有保存的会话 cookie 就先纯 HTTP 探一下:通了就不用起浏览器
 	// (保温每 10 分钟一次,不起浏览器能省掉一整套 Edge 进程来回)。
-	if len(sessionCookies().snapshot()) > 0 {
+	if sessionCookies().hasScope("bit.edu.cn") {
 		if _, err := newEclassClient().getJSON("/api/todos?no-intercept=true"); err == nil {
 			return true, false
 		} else if errors.Is(err, errEclassNotLoggedIn) {

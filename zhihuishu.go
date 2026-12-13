@@ -7,6 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
@@ -35,6 +37,11 @@ const (
 	zhsHomeURL = "https://onlineweb.zhihuishu.com/onlinestuh5"
 	// 智慧课程页面来源:任务接口的签名 SDK 只在该域的页面里可用
 	zhsAICourseOrigin = "https://ai-smart-course-student-pro.zhihuishu.com"
+	// 登录直链:service 指回智慧课程域,登录完直接落在数据页。
+	// 参数就是站点自己从智慧课程域跳登录时用的那套(实测重定向落地页逐字比对过),
+	// 比「先开学生首页等它自己跳登录」省一次整页加载。
+	zhsLoginEntryURL = "https://login.zhihuishu.com/?source=20&service=" +
+		"https%3A%2F%2Fai-smart-course-student-pro.zhihuishu.com%2F"
 	// 课程列表接口(返回 courseId / classId / linkUrl 等)
 	zhsAICourseAPI = "https://onlineservice-api.zhihuishu.com/gateway/t/v1/student/queryStudentAICourseList"
 	// 登录态探测接口:免签(/gateway/f/),返回 result.uuid / realName,未登录时没有 result
@@ -256,6 +263,9 @@ func zhsSecret() (string, error) {
 
 // zhsLoginProbe 在智慧树自家域的页面里问一次「有没有用户信息」。
 // 返回 (已登录, 原因);原因只用于日志与设置页展示。
+//
+// 忙等只发生在「页面刚换、上下文还没就绪」这一瞬间,故间隔取 200ms
+// (导航已经由 navigateReady 等过,正常情况下第一次就出结果)。
 func zhsLoginProbe(s *browserSession) (bool, string) {
 	var why string
 	for attempt := 0; attempt < 3; attempt++ {
@@ -276,7 +286,7 @@ func zhsLoginProbe(s *browserSession) (bool, string) {
 				}
 			}
 		}
-		time.Sleep(700 * time.Millisecond)
+		time.Sleep(200 * time.Millisecond)
 	}
 	if why == "" {
 		why = "no-result"
@@ -284,20 +294,99 @@ func zhsLoginProbe(s *browserSession) (bool, string) {
 	return false, why
 }
 
-// zhsLooksLoggedOut 判断一次探测失败是不是「确实没登录」。
-// 注意不能按「课程列表为空」判:未登录时列表接口也可能回 200 + 空数组。
-func zhsLooksLoggedOut(why string) bool {
-	return why == "no-user" || why == "no-result" || zhsAuthFailure(why)
+// zhsLoginStateHTTP 用会话罐里的智慧树 cookie 纯 HTTP 探一次登录态。
+// 实测 50-200ms,而「开页面再 eval」要 0.5-6.5 秒。
+//
+// 返回 (已登录, 结论是否可信):罐里没有可用的智慧树 cookie、或请求本身失败时
+// 不可信,调用方回落到页面探测。
+//
+// 注意平台的习惯:未登录不是 401,而是 **HTTP 200 + code=403/message=未登录、
+// result 为 null**。所以这里只能看 result,不能看状态码。
+func zhsLoginStateHTTP() (bool, bool) {
+	jar := sessionCookies()
+	u, err := url.Parse(zhsLoginUserAPI)
+	if err != nil {
+		return false, false
+	}
+	if jar.header(u) == "" {
+		return false, false // 罐里没有智慧树凭据(首次运行/升级后),交给页面探测
+	}
+	req, err := http.NewRequest(http.MethodGet,
+		zhsLoginUserAPI+"?time="+strconv.FormatInt(time.Now().UnixMilli(), 10), nil)
+	if err != nil {
+		return false, false
+	}
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("User-Agent", eclassUA) // 与乐学那边同一条 UA:平台按 cookie 鉴权,不看 UA
+	resp, err := newSessionClient().Do(req)
+	if err != nil {
+		logger.Printf("[智慧树] 纯 HTTP 探测失败(%v),转页面探测", err)
+		return false, false
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<16))
+	if resp.StatusCode != http.StatusOK {
+		logger.Printf("[智慧树] 纯 HTTP 探测 HTTP %d,转页面探测", resp.StatusCode)
+		return false, false
+	}
+	if loggedIn, sure := zhsParseLoginUser(body); sure {
+		return loggedIn, true
+	}
+	logger.Printf("[智慧树] 纯 HTTP 探测响应不是 JSON(%q),转页面探测", head(string(body), 120))
+	return false, false
 }
 
-// zhsProbe 探测智慧树登录态:导航到学生首页 + 查一次用户信息(getLoginUserInfo)。
-// 返回 (已登录, 错误);errZhsNotLoggedIn 归为「确实没登录」,
-// 其余错误当异常(网络/接口改动),不要误导用户去登录。
+// zhsParseLoginUser 判定一次 getLoginUserInfo 应答。
+// 返回 (已登录, 结论可信):不是 JSON 就不可信(可能被风控/网关拦成 HTML),
+// JSON 但没有 result 就是明确未登录(实测 HTTP 200 + code 403 + message 未登录)。
+func zhsParseLoginUser(body []byte) (loggedIn, sure bool) {
+	var res struct {
+		Result *struct {
+			UUID     string `json:"uuid"`
+			Username string `json:"username"`
+			RealName string `json:"realName"`
+		} `json:"result"`
+		Code int `json:"code"`
+	}
+	if json.Unmarshal(body, &res) != nil {
+		return false, false
+	}
+	if res.Result != nil && (res.Result.UUID != "" || res.Result.Username != "" || res.Result.RealName != "") {
+		return true, true
+	}
+	return false, true
+}
+
+// openZhsAIPage 把浏览器停到智慧课程域(签名 SDK 与三个网关的 CORS 都在这里)。
+// 已在目标页就不重复导航:登录成功后站点会把人送回这个域,再导航一次纯属白等。
+func openZhsAIPage(s *browserSession) error {
+	if s.atURL(zhsAICourseOrigin + "/") {
+		return nil
+	}
+	return s.navigateReady(zhsAICourseOrigin + "/")
+}
+
+// zhsProbe 探测智慧树登录态。
+//
+// 优先纯 HTTP(会话罐里有智慧树 cookie 时 50-200ms,连页面都不开);罐里没有
+// (第一次登录、或升级到本版本后第一次运行)才开页面探一次,探完把 cookie 收进
+// 罐,下次开始就走快路径。
 func zhsProbe(s *browserSession) (bool, error) {
-	if err := s.navigate(zhsHomeURL, 0); err != nil {
+	if ok, sure := zhsLoginStateHTTP(); sure {
+		return ok, nil
+	}
+	if s == nil {
+		return false, errNotLoggedIn
+	}
+	if err := openZhsAIPage(s); err != nil {
 		return false, err
 	}
 	ok, why := zhsLoginProbe(s)
+	// 不管登没登录都把 cookie 收进罐:登录了下次走纯 HTTP;没登录下次探测
+	// 也能 50ms 给结论,不用为「看一眼」再开页面。
+	if cerr := captureCookiesFromBrowser(s); cerr != nil {
+		logger.Printf("[智慧树] 保存浏览器会话失败:%v", cerr)
+	}
 	if ok {
 		return true, nil
 	}
@@ -305,6 +394,12 @@ func zhsProbe(s *browserSession) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("智慧树登录探测:%s", why)
+}
+
+// zhsLooksLoggedOut 判断一次探测失败是不是「确实没登录」。
+// 注意不能按「课程列表为空」判:未登录时列表接口也可能回 200 + 空数组。
+func zhsLooksLoggedOut(why string) bool {
+	return why == "no-user" || why == "no-result" || zhsAuthFailure(why)
 }
 
 // probeZhs 给设置页「检查登录状态」用的轻量探测:把原因整理成给人看的句子。
@@ -396,39 +491,84 @@ func evalZhsAITasks(s *browserSession, courseID string, lists [][2]int) (map[str
 // 某个子源接口异常只记日志、另一个照抓 —— 不能因为一个子源拖死整个智慧树。
 // 注意:本函数会把浏览器导航到智慧树域,应在乐学采集之后调用。
 func collectZhihuishu(s *browserSession) ([]Course, []Item, error) {
+	// 先只读地把浏览器里的 cookie 收进罐(~5ms,不开页面):
+	//   · 下面的快速判定看到的才是浏览器的最新状态;
+	//   · 会话 cookie 的保存期限(7 天)也靠这一步每次刷新往后展 ——
+	//     只靠「上次采集时存的那份」的话,超过 7 天没用就会把有效会话误判成失效。
+	if cerr := captureCookiesFromBrowser(s); cerr != nil {
+		logger.Printf("[智慧树] 读取浏览器会话失败:%v", cerr)
+	}
+	// 罐里有凭据且服务端明确说没登录:直接上报,不用为「确认一眼」开页面。
+	// (未登录时导航去智慧课程域只会被甩到登录页,白花 0.3-4 秒)
+	if ok, sure := zhsLoginStateHTTP(); sure && !ok {
+		return nil, nil, fmt.Errorf("%w(会话罐探测)", errZhsNotLoggedIn)
+	}
 	// 全程停在智慧课程域(ai-smart-course-student-pro):
 	//   · 它的 SPA 不会像学生首页那样被弹到 passport 登录页(实测学生首页加载后
 	//     会跳孤,导致后续请求跨域失败);
 	//   · 共享课的三个网关 + 智慧课程列表 + kg-* 任务接口在这个域下 CORS 都通,且
 	//     window.labc / window.yxyz 已就位。
-	if err := s.navigate(zhsAICourseOrigin+"/", 0); err != nil {
+	if err := openZhsAIPage(s); err != nil {
 		return nil, nil, fmt.Errorf("打开智慧树失败:%w", err)
 	}
+	// 抓完把浏览器里的 cookie(含 CAS/网关会话)收进会话罐:下次登录探测走纯 HTTP,
+	// 不必为了「看一眼有没有登录」再开一次页面。
+	defer func() {
+		if cerr := captureCookiesFromBrowser(s); cerr != nil {
+			logger.Printf("[智慧树] 保存浏览器会话失败:%v", cerr)
+		}
+	}()
 
-	var courses []Course
-	var items []Item
+	type shareOut struct {
+		courses []Course
+		items   []Item
+		err     error
+	}
+	var so shareOut
+	var ac []Course
+	var ai []Item
+	var aerr error
 
-	sc, si, err := collectZhsShare(s)
-	switch {
-	case err == nil:
-		courses = append(courses, sc...)
-		items = append(items, si...)
-	case errors.Is(err, errZhsNotLoggedIn):
-		return nil, nil, err
-	default:
-		logger.Printf("[智慧树] 共享课已跳过:%v", err)
+	// 共享课与智慧课程并行:共享课的网关预热要占一个页面,智慧课程必须在主标签页
+	// 跑(签名 SDK 在页面主世界)。预热实测 0.5-2 秒,串行做就是白等,所以另开
+	// 一个标签页专门负责预热与共享课;可见窗口下不开新标签页(别在用户眼前插页面)。
+	if s2, terr := s.siblingTab(); terr == nil {
+		defer s2.closeTab()
+		ch := make(chan shareOut, 1)
+		go func() {
+			sc, si, serr := collectZhsShare(s2)
+			ch <- shareOut{sc, si, serr}
+		}()
+		ac, ai, aerr = collectZhsAI(s)
+		so = <-ch
+	} else {
+		sc, si, serr := collectZhsShare(s)
+		so = shareOut{sc, si, serr}
+		// 预热会把标签页带到作业考试页,智慧课程的 SDK 要回到数据页才有
+		if err := openZhsAIPage(s); err != nil {
+			logger.Printf("[智慧树] 回到智慧课程页失败:%v", err)
+		}
+		ac, ai, aerr = collectZhsAI(s)
 	}
 
-	ac, ai, err := collectZhsAI(s)
-	switch {
-	case err == nil:
-		courses = append(courses, ac...)
-		items = append(items, ai...)
-	case errors.Is(err, errZhsNotLoggedIn) && len(items) == 0:
-		return nil, nil, err
-	case err != nil:
-		// 共享课已经拿到数据,智慧课程这一路失败就只记日志
-		logger.Printf("[智慧树] 智慧课程已跳过:%v", err)
+	// 合并:两个子源都「尽力而为」,只有「一个都没取到 + 未登录」才上报未登录
+	shareLoggedOut := errors.Is(so.err, errZhsNotLoggedIn)
+	aiLoggedOut := errors.Is(aerr, errZhsNotLoggedIn)
+	if so.err != nil && !shareLoggedOut {
+		logger.Printf("[智慧树] 共享课已跳过:%v", so.err)
+	}
+	if aerr != nil && !aiLoggedOut {
+		logger.Printf("[智慧树] 智慧课程已跳过:%v", aerr)
+	}
+	courses := append(append([]Course{}, so.courses...), ac...)
+	items := append(append([]Item{}, so.items...), ai...)
+	if len(courses) == 0 && len(items) == 0 {
+		if shareLoggedOut && so.err != nil {
+			return nil, nil, so.err
+		}
+		if aiLoggedOut && aerr != nil {
+			return nil, nil, aerr
+		}
 	}
 	return courses, items, nil
 }

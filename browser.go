@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -25,6 +27,23 @@ const (
 	pipeBootTO  = 12 * time.Second  // 管道模式首次尝试上限:旧版浏览器不认 Windows 管道参数,尽快回退
 	todosWaitTO = 15 * time.Second  // eclass 待办轮询窗口:覆盖会话过期后的 CAS 静默续期重定向链
 	zhsLoginTO  = 120 * time.Second // 登录向导中智慧树(可选数据源)的等待上限:微信扫码/手机号登录预留时间
+
+	// navReadyTO 非阻塞导航后「新页面可以执行 JS」的上限。
+	// 智慧树的页面全是 SPA,未登录时还会自己再跳一次登录页 —— chromedp.Navigate
+	// 要等 load 事件,实测能被拖到 20 秒;而我们真正需要的只是新的执行上下文
+	// 可用,实测 0.1-0.5 秒就绪。
+	navReadyTO = 8 * time.Second
+	// zhsPollGap 智慧树登录轮询间隔。一次探测就是一次 fetch(实测 120-180ms),
+	// 1 秒以内既不给平台压力,也不会让用户扫完码还干等(原来固定 3 秒)。
+	zhsPollGap = 800 * time.Millisecond
+	// pollFailTO 登录轮询连续取不到页面上下文多久,才判定「窗口被关掉」并重开。
+	// 登录成功后有一次整页跳转,期间 eval 必然连续失败;按时间而不是次数判,阈值
+	// 才不随轮询间隔变化(原来是「连续 4 次」,间隔一改就变味)。
+	pollFailTO = 10 * time.Second
+	// idleBrowserTTL 空闲浏览器保留时长:桌面模式下用户排查完登录状态接着点刷新、
+	// 或连点两次刷新时,省掉一次 2 秒级的冷启动。命令行不复用(进程退出后残留的
+	// Edge 会一直占着 profile 锁)。
+	idleBrowserTTL = 120 * time.Second
 )
 
 // preferWebSocket 记录本次运行是否已回退到 WebSocket 传输。
@@ -35,6 +54,10 @@ const (
 // stderr 为空)。一旦管道失败就改走 WebSocket(--remote-debugging-port=0),
 // 这是 Chromium 十几年都稳定的方式,后续启动不再重试管道。
 var preferWebSocket atomic.Bool
+
+// desktopShell 是否跑在长驻的桌面外壳里(由 desktopMode 置真)。
+// 只影响「浏览器要不要在刷新之间留着复用」:命令行是一次性进程。
+var desktopShell bool
 
 // ---------------------------------------------------------------- 浏览器会话
 
@@ -108,6 +131,7 @@ type browserSession struct {
 	cancelAlloc context.CancelFunc
 	tab         context.Context
 	cancelTab   context.CancelFunc
+	visible     bool // 可见窗口:不参与空闲复用,也不要自作主张再开标签页
 }
 
 // openBrowser 启动持久化浏览器;visible=true 时显示窗口(供人工登录)。
@@ -214,12 +238,22 @@ func tryOpenBrowser(visible, ws bool, timeout time.Duration) (*browserSession, e
 			filepath.Base(bin), timeout, transport, profileDir)
 	}
 	return &browserSession{allocCtx: alloc, cancelAlloc: cancelAlloc,
-		tab: tab, cancelTab: cancelTab}, nil
+		tab: tab, cancelTab: cancelTab, visible: visible}, nil
 }
 
 func (s *browserSession) close() {
-	s.cancelTab()
-	s.cancelAlloc() // 浏览器随本会话退出而终止
+	s.closeTab()
+	if s.cancelAlloc != nil {
+		s.cancelAlloc() // 浏览器随本会话退出而终止
+	}
+}
+
+// closeTab 只关标签页(第二个标签页用,别把整个浏览器带走)。
+func (s *browserSession) closeTab() {
+	if s.cancelTab != nil {
+		s.cancelTab()
+		s.cancelTab = nil
+	}
 }
 
 // navigate 跳转并等待页面稳定(对应旧版 goto + sleep)
@@ -231,6 +265,154 @@ func (s *browserSession) navigate(url string, settle time.Duration) error {
 	}
 	time.Sleep(settle)
 	return nil
+}
+
+// navigateFast 只发 Page.navigate,不等 load 事件。
+// chromedp.Navigate 内部是 waitLoad(Page.navigate + 等 loadEventFired),
+// 对 SPA 来说既慢又不可靠(见 navReadyTO 的注释)。
+func (s *browserSession) navigateFast(url string) error {
+	nctx, cancel := context.WithTimeout(s.tab, actionTO)
+	defer cancel()
+	_, err := chromedp.Run(nctx, func(ctx context.Context, t *chromedp.Target) (chromedp.Void, error) {
+		_, perr := cdp.Call(ctx, t, page.Navigate, page.NavigateParams{URL: url})
+		return chromedp.Void{}, perr
+	})
+	return err
+}
+
+// navigateReady 非阻塞导航,并等到「新页面能执行 JS」为止(最多 navReadyTO)。
+//
+// 就绪判据用导航前埋在旧文档里的标记:标记消失 = 换了文档;地址已等于目标 =
+// 同文档内的 hash 跳转(预热作业考试页复用的就是同一个 document)。
+// 不能只看 location.hostname:导航刚返回时 eval 还可能落在旧文档上,
+// 同一域名下会提前返回。
+func (s *browserSession) navigateReady(url string) error {
+	marker := "nav-" + strconv.FormatInt(time.Now().UnixNano(), 10)
+	_, _ = s.eval("(window.__piNavToken = " + strconv.Quote(marker) + ", 'ok')")
+	if err := s.navigateFast(url); err != nil {
+		return err
+	}
+	deadline := time.Now().Add(navReadyTO)
+	for time.Now().Before(deadline) {
+		out, err := s.eval(`JSON.stringify({t: window.__piNavToken || '', h: location.href})`)
+		if err == nil {
+			var st struct{ T, H string }
+			if json.Unmarshal([]byte(out), &st) == nil {
+				if st.T != marker || st.H == url {
+					return nil
+				}
+			}
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	return fmt.Errorf("打开 %s 超时(%s 内页面未就绪)", url, navReadyTO)
+}
+
+// atURL 当前页面地址是否以 prefix 开头(取不到页面时算否)。
+func (s *browserSession) atURL(prefix string) bool {
+	u, err := s.eval("location.href")
+	return err == nil && strings.HasPrefix(u, prefix)
+}
+
+// onSite 当前页面是否落在某个域后缀下(智慧树的各级子域都算)。
+func (s *browserSession) onSite(suffix string) bool {
+	h, err := s.eval("location.hostname")
+	return err == nil && (h == suffix || strings.HasSuffix(h, "."+suffix))
+}
+
+// siblingTab 在同一个浏览器里再开一个标签页(共享 Cookie 与缓存)。
+// 用于「一个标签页预热作业考试页、另一个继续抓数据」。
+//
+// 父上下文必须是浏览器上下文(带 Target 的 s.tab),不能是 allocCtx ——
+// 后者会让 chromedp 以为要新启一个浏览器进程(报 "chrome failed to start")。
+func (s *browserSession) siblingTab() (*browserSession, error) {
+	t, cancel := chromedp.NewContext(s.tab)
+	if err := chromedp.Do(t); err != nil {
+		cancel()
+		return nil, err
+	}
+	return &browserSession{allocCtx: s.allocCtx, tab: t, cancelTab: cancel}, nil
+}
+
+// ---------------------------------------------------------------- 空闲复用
+//
+// 一次刷新里浏览器启动约 2 秒(清锁 + Edge 冷启)。桌面模式下用户常在速查页
+// 连点两次刷新,或刚在设置页查完登录状态接着点刷新 —— 留一个空闲实例
+// idleBrowserTTL 秒,第二次就不用再启动。
+//
+// 只缓 headless,且只在桌面模式生效:命令行是一次性进程,留着不关的 Edge 会变成
+// 占着 profile 锁的孤儿(下次启动的首选尝试要白等到超时才清锁重试)。
+// 所有取用方都在 profileMu 内,所以池子本身只是「先别关」,不承担并发调度。
+var browserPool struct {
+	mu    sync.Mutex
+	idle  *browserSession
+	timer *time.Timer
+}
+
+// openBrowserPooled 优先复用缓存期内的空闲浏览器,否则新启一个。
+func openBrowserPooled(visible bool) (*browserSession, error) {
+	if !visible && desktopShell {
+		if s := takeIdleBrowser(); s != nil {
+			logger.Printf("[浏览器] 复用空闲实例,省一次启动")
+			return s, nil
+		}
+	}
+	return openBrowser(visible)
+}
+
+func takeIdleBrowser() *browserSession {
+	browserPool.mu.Lock()
+	s := browserPool.idle
+	browserPool.idle = nil
+	if browserPool.timer != nil {
+		browserPool.timer.Stop()
+		browserPool.timer = nil
+	}
+	browserPool.mu.Unlock()
+	if s == nil {
+		return nil
+	}
+	// 空闲期间可能被别的流程(保温 ping / 巡检进程)的 killStaleBrowsers 清掉,
+	// 探一下还活着;死了就当没缓存过,交给调用方重新启动。
+	if _, err := s.eval("1"); err != nil {
+		s.close()
+		return nil
+	}
+	return s
+}
+
+// releaseBrowser 交回浏览器:能缓存就缓存,否则直接关掉。
+func releaseBrowser(s *browserSession) {
+	if s == nil {
+		return
+	}
+	if s.visible || !desktopShell {
+		s.close()
+		return
+	}
+	browserPool.mu.Lock()
+	old := browserPool.idle
+	browserPool.idle = s
+	if browserPool.timer != nil {
+		browserPool.timer.Stop()
+	}
+	browserPool.timer = time.AfterFunc(idleBrowserTTL, closeIdleBrowser)
+	browserPool.mu.Unlock()
+	if old != nil {
+		old.close()
+	}
+}
+
+// closeIdleBrowser 缓存到期释放,退出程序时也要调一次。
+func closeIdleBrowser() {
+	browserPool.mu.Lock()
+	s := browserPool.idle
+	browserPool.idle = nil
+	browserPool.timer = nil
+	browserPool.mu.Unlock()
+	if s != nil {
+		s.close()
+	}
 }
 
 // eval 在当前页面执行 JS 表达式,返回其结果字符串(配合 EvalAwaitPromise 支持异步)
@@ -258,26 +440,33 @@ func (s *browserSession) resetTab() error {
 // ---------------------------------------------------------------- 登录与抓取
 
 // pollProbe 每 3 秒在当前页面执行一次探测 JS,直到 ok 或超时。
-// 页面被用户关闭时自动重建标签页并重新导航。
 func pollProbe(s *browserSession, probeJS, reloadURL string, timeout time.Duration) bool {
+	return pollProbeEvery(s, probeJS, reloadURL, timeout, 3*time.Second)
+}
+
+// pollProbeEvery 按指定间隔轮询探测 JS。
+// 页面被用户关掉时自动重建标签页并重新导航:以「连续 pollFailTO 取不到上下文」
+// 为准 —— 登录成功后有一次整页跳转,期间 eval 必然连续失败,阈值太短会白刷页面,
+// 把用户刚输入的账号密码刷掉。
+func pollProbeEvery(s *browserSession, probeJS, reloadURL string, timeout, interval time.Duration) bool {
 	deadline := time.Now().Add(timeout)
-	fails := 0
+	var failingSince time.Time
 	for time.Now().Before(deadline) {
 		out, err := s.eval("(" + probeJS + ")()")
 		if err != nil {
 			// 单次 eval 失败多半是页面正在跳转(登录页重定向会换掉执行上下文)。
-			// 这时候重开页面会把用户刚输入的账号密码刷掉,所以连续失败够久
-			// (约 12 秒)才当成"窗口被关掉"去重开。
-			fails++
-			if fails >= 4 {
+			if failingSince.IsZero() {
+				failingSince = time.Now()
+			}
+			if time.Since(failingSince) >= pollFailTO {
 				if rerr := s.resetTab(); rerr == nil {
-					_ = s.navigate(reloadURL, 0)
+					_ = s.navigateFast(reloadURL)
 					s.bringToFront()
 				}
-				fails = 0
+				failingSince = time.Time{}
 			}
 		} else {
-			fails = 0
+			failingSince = time.Time{}
 			var chk struct {
 				Ok bool `json:"ok"`
 			}
@@ -285,7 +474,7 @@ func pollProbe(s *browserSession, probeJS, reloadURL string, timeout time.Durati
 				return true
 			}
 		}
-		time.Sleep(3 * time.Second)
+		time.Sleep(interval)
 	}
 	return false
 }
@@ -325,7 +514,15 @@ func waitLoginEclass(s *browserSession, timeout time.Duration) bool {
 // 轮询只认用户信息(jsZhsLoginReady):课程列表为空不等于没登录,
 // 拿列表判会把「还没输完密码」的窗口提前关掉。
 func waitLoginZhihuishu(s *browserSession, timeout time.Duration) bool {
-	_ = s.navigate(zhsHomeURL, 0)
+	// 已经停在智慧树域(登录探测会把人甩到登录页 / 数据页)就别再整页导航:
+	// 重复加载既慢,又可能把用户刚输了一半的账号刷掉。
+	if !s.onSite("zhihuishu.com") {
+		// 直开登录页,service 指回智慧课程域:登录完直接落在数据页,
+		// 省掉「学生首页 → 再跳数据页」的一次整页加载(实测 2 秒以上)。
+		if err := s.navigateReady(zhsLoginEntryURL); err != nil {
+			logger.Printf("[智慧树] 打开登录页失败:%v", err)
+		}
+	}
 	s.bringToFront()
 	fmt.Println()
 	fmt.Println("------------------------------------------------------------")
@@ -334,12 +531,23 @@ func waitLoginZhihuishu(s *browserSession, timeout time.Duration) bool {
 	fmt.Printf("    %d 秒后自动继续(不登录则跳过该数据源)\n", int(timeout.Seconds()))
 	fmt.Println("------------------------------------------------------------")
 	fmt.Println()
-	return pollProbe(s, jsZhsLoginReady, zhsHomeURL, timeout)
+	ok := pollProbeEvery(s, jsZhsLoginReady, zhsLoginEntryURL, timeout, zhsPollGap)
+	if ok {
+		// 登录成功:顺手把整罐 cookie(含 CAS 层)收进会话罐,
+		// 之后的登录态探测与抓取就不用再开页面了。
+		if cerr := captureCookiesFromBrowser(s); cerr != nil {
+			logger.Printf("[智慧树] 保存浏览器会话失败:%v", cerr)
+		}
+	}
+	return ok
 }
 
 // ensureZhsLogin 给可选数据源「智慧树」一次登录机会:已登录则直接返回,
 // 未登录才弹提示;探测异常(网络/接口改动)不打扰用户,静默返回 false,
 // 后面阶段 4 会再记一次具体原因。
+//
+// 探测本身优先纯 HTTP(会话罐里有智慧树 cookie 时约 50ms),所以「已经登录」
+// 这条最常见的情形不会为了看一眼而多开一次页面。
 func ensureZhsLogin(s *browserSession) bool {
 	ok, perr := zhsProbe(s)
 	if ok {
@@ -446,14 +654,15 @@ func collectSnapshotForLogin() (*Snapshot, error) {
 }
 
 func collectSnapshotMode(visible, forceLogin bool, policy loginPolicy) (*Snapshot, error) {
-	s, err := openBrowser(visible)
+	s, err := openBrowserPooled(visible)
 	if err != nil {
 		return nil, err
 	}
 	// 用闭包读取最终的 s:中途换窗口后只关掉最后那个会话。
+	// 交回池子而不是直接关:桌面模式下紧接着的再一次刷新可以省掉启动。
 	defer func() {
 		if s != nil {
-			s.close()
+			releaseBrowser(s)
 		}
 	}()
 
@@ -523,7 +732,8 @@ func collectSnapshotMode(visible, forceLogin bool, policy loginPolicy) (*Snapsho
 	//   · 无可见窗口(定时巡检/计划任务)没人能登录 —— 只在智慧树被跳过时提示一句;
 	//   · 有可见窗口(--fetch --visible / 登录向导)且阶段 2 确实跳过了 —— 先探登录态,
 	//     没登录才弹提示,登录成功后补抓这一路。
-	// 探测本身会导航到学生首页,所以仅在「被跳过」时做,避免白跑一趟。
+	// 探测优先纯 HTTP(会话罐里有智慧树 cookie 时约 50ms),不登录时直接开登录页;
+	// 只有罐里还没凭据(首次运行)才会先去数据页探一次。
 	if visible && res.ZhsSkipped {
 		if ensureZhsLogin(s) {
 			fmt.Println(">> 智慧树:登录成功,补抓共享课与智慧课程")

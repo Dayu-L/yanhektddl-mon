@@ -94,6 +94,9 @@ var (
 // desktopMode 双击 exe 的默认模式:mygo 窗口 + 系统托盘。
 // openOnStart 决定先开哪个窗口:速查页(默认)或设置页(--settings)。
 func desktopMode(openOnStart winRole) {
+	// 告诉浏览器层「这是长驻进程」:headless 实例可以在刷新之间留一会儿复用
+	// (命令行是一次性进程,留下的 Edge 会变成占着 profile 锁的孤儿,所以不缓存)。
+	desktopShell = true
 	if err := runShell(openOnStart); err != nil {
 		logger.Printf(">> 桌面模式无法启动:%v", err)
 		msgBox(err.Error(), appTitle)
@@ -597,6 +600,8 @@ func quitApp() {
 		return
 	}
 	logger.Printf(">> 收到退出请求,正在退出")
+	// 空闲复用的浏览器要显式关掉:它是本进程的子进程,不关就会一直占着 profile 锁
+	closeIdleBrowser()
 	if !mygo.App.IsReady() {
 		// 极端情况:服务还没跑起来就被要求退出(启动竞态)
 		os.Exit(0)

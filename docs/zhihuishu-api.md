@@ -42,6 +42,12 @@
 - **不要用课程列表判登录**：未登录 / 半登录态下 `queryStudentAICourseList` 也可能回
   HTTP 200 + 空数组。拿它当登录判据会出现两种故障：登录轮询提前判成功（还没输完密码窗口就被关掉）、
   状态显示「已登录」但课程与作业为空。课程列表只用来取数据，登录态一律走 `getLoginUserInfo`。
+- **`getLoginUserInfo` 可以纯 HTTP 调**（带 cookie 即可，不需要页面）：实测 50-200 ms，
+  比「开页面再 eval」快一个数量级。未登录时它是 HTTP 200 + `code:403` + `result:null`，
+  判据看 `result`。本程序默认走这条快路径，只有会话罐里还没有智慧树 cookie 时才开页面探。
+- 登录页直链不要自己拼 `service`：从智慧课程域跳出去的 URL 是
+  `https://login.zhihuishu.com/?source=20&service=<ai-smart-course-student-pro 域>`，
+  登录完直接落在数据页（比先开学生首页少一次整页加载）。详见 §7。
 
 ---
 
@@ -330,13 +336,68 @@ payload: {}   # 实测同样 200
 | 关注点 | 位置 |
 | --- | --- |
 | `secretStr` 加密（CBC）、课程/任务映射、智慧课程抓取 | `zhihuishu.go`（`aesSecret` / `collectZhihuishu` / `collectZhsAI` / `zhsItemFromTask`） |
-| 共享课：ECB 编码、payload 构造、Go 侧 HTTP、预热、解析 | `zhihuishu_share.go`（`aesSecretECB` / `collectZhsShare` / `newZhsHTTP` / `zhsWarmUpExamHosts`） |
-| 登录态探测与登录向导第 3 步（轮询 `jsZhsAICourses`） | `zhihuishu.go` 的 `zhsProbe`，`browser.go` 的 `waitLoginZhihuishu` / `ensureZhsLogin` |
+| 共享课：ECB 编码、payload 构造、Go 侧 HTTP、预热、解析 | `zhihuishu_share.go`（`aesSecretECB` / `collectZhsShare` / `newZhsHTTP` / `zhsEnsureExamGateways`） |
+| 登录态探测（纯 HTTP 优先 + 页面兜底）、登录向导第 3 步（轮询 `jsZhsLoginReady`） | `zhihuishu.go` 的 `zhsLoginStateHTTP` / `zhsProbe`，`browser.go` 的 `waitLoginZhihuishu` / `ensureZhsLogin` |
 | 页面 JS（课程列表、任务列表） | `js.go` 的 `jsZhsAICourses` / `jsZhsAITasks` |
 | 接入抓取主流程（阶段性、失败只自动跳过、登录后补抓） | `browser.go` 的 `tryCollect` 阶段 4 + `collectSnapshotMode` |
 | 非乐学平台的任务字段（`status` / `url`）与数据源标识 | `types.go` 的 `Item` / `Row.Platform` / `platformOf`、`report.go` 的 `buildReport` |
 | 速查页数据源标签与筛选 | `server.go` 的 `jrow`、`web/dashboard.html` 的 `platTag` / `renderFilters` / `filterData` |
 | 单元测试（密钥向量、字段映射、报告行为、未登录判定） | `zhihuishu_test.go` / `zhihuishu_share_test.go` |
+
+---
+
+## 7. 登录与探测提速（实测数据与约束）
+
+目标：把「智慧树这一段」（判登录 → 等人工登录 → 共享课 → 智慧课程）从 10-20 秒压到 3-4 秒。
+实测环境：本机 Edge 159 headless、临时 profile，2026-12。
+
+| 动作 | 冷 profile | 热 profile |
+| --- | --- | --- |
+| `openBrowser`（含清锁 + 冷启） | 2.3 s | — |
+| `navigate` 学生首页（会跳登录页） | 6.47 s | 2.20 s |
+| `navigate` 智慧课程域 | 4.44 s | 1.87 s，**等 load 时有一次 20.4 s** |
+| `navigate` 登录页（等 load） | 2.79 s | — |
+| 同上但**只发 `Page.navigate` 不等 load** | 57 ms 发出，0.10 s 起可执行 JS | 0.11 s |
+| Go `getLoginUserInfo`（会话罐里的 cookie） | 205 ms | **55-70 ms** |
+| `Storage.getCookies` / `Storage.getCookies`（带 `urls`） | ~0-5 ms | — |
+
+### 7.1 结论（已落地）
+
+1. **判登录不必开页面**：会话罐里有 `zhihuishu.com` 的 cookie 时，Go 侧直接打
+   `getLoginUserInfo`（50-200 ms）。罐里没凭据（首次运行/升级后）才开页面探一次，
+   探完把整罐 cookie 收进来，之后一直走快路径。
+2. **登录直链 + `service` 指回数据页**：`login.zhihuishu.com/?source=20&service=<ai 域>`。
+   这串参数不是猜的 —— 未登录时智慧课程域自己跳出去的 URL 就是它（实测逐字一致）。
+   登录完直接落在数据页，省掉「学生首页 → 再跳数据页」的整页加载；
+   轮询时页面已经在智慧树域就不要再导航（会把用户输了一半的账号刷掉）。
+3. **导航不等 load**：`chromedp.Navigate` 内部是
+   `Page.navigate + 等 loadEventFired`，SPA 上又慢又不可靠（上面那个 20.4 s）。
+   改成只发 `Page.navigate`，用「导航前埋在旧文档里的标记是否还在」判断新文档就绪，
+   实测 0.1-0.5 s。
+4. **登录轮询 800 ms**：一次探测就是一次 `fetch`（120-180 ms），间隔从 3 s 降到
+   800 ms 后，扫完码最多再等 0.8 s。重开页面的判据按「连续 10 秒取不到上下文」算，
+   不能按次数（登录成功后的整页跳转期间 eval 必然连续失败）。
+5. **预热先试真实请求**：`studentexam-api` / `taurusexam-api` 的会话 cookie 通常还在，
+   先用一次真实 POST 试通（~60 ms），通了就完全不碰页面；不通才打开「作业考试」页，
+   并以「请求真的能通」为准轮询（150 ms 间隔，上限 6 s）。原来是打开页面后固定
+   `Sleep(4s)`。两个网关要分别验，只看一个会丢另一边的考试。
+6. **共享课预热与智慧课程并行**：预热要占一个页面，而智慧课程必须在数据页
+   （签名 SDK 在页面主世界），所以另开一个标签页专门预热 —— `chromedp.NewContext`
+   的**父上下文必须是浏览器上下文**（`s.tab`），传 allocator 会新起一个浏览器进程
+   （报 “chrome failed to start”）。可见窗口下不开新标签页，退回串行。
+7. **桌面模式浏览器空闲复用 120 s**：连点两次刷新省掉 2 秒冷启；命令行不缓存
+   （进程退出后残留的 Edge 会一直占着 profile 锁）。
+
+### 7.2 踩过的坑
+
+- `getLoginUserInfo` 未登录时是 **HTTP 200 + `code:403` + `result:null`**，不是 401；
+  判登录只能看 `result`，看状态码会把「未登录」当成接口异常。
+- `Network.getCookies` **不带 `urls`** 时只返回「当前页面能看到的」cookie：页面在
+  `about:blank` 时返回 0 个，`sso`/`keycloak`/智慧树那几层全丢。整罐 cookie 要用
+  `Storage.getCookies`（`captureCookiesFromBrowser` / `newZhsHTTP` 已改）。
+- 浏览器里的会话 cookie 没有过期时间，存进罐时给了 7 天合成期限。
+  所以每轮采集开始前都要先 `captureCookiesFromBrowser`（只读 Cookie，不开页面，~5 ms）
+  把期限往后展，否则「超过 7 天没用过」会把有效会话误判成失效。
 
 ---
 

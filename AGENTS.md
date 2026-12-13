@@ -160,6 +160,23 @@ gh release upload v0.4.1 dist\yanhektddl-setup-0.4.1.exe -R Dayu-L/yanhektddl-mo
 - 客户端要跟随重定向(≤12 跳):乐学的静默续期就是一条 /api → Keycloak → sso 的重定向链;
 - 落盘比较必须用明文(DPAPI 每次密文都不同),否则每个带 Set-Cookie 的响应都会写一次盘。
 
+同一份罐也存智慧树的 cookie(`cookieScope` = `bit.edu.cn` + `zhihuishu.com`),所以:
+- 判「要不要试纯 HTTP」得按平台自己的域判(`jar.hasScope("bit.edu.cn")`),
+  不能再看「罐里有没有东西」(只登了智慧树时乐学会白试一轮);
+- 智慧树登录态探测默认走纯 HTTP(`zhsLoginStateHTTP`,实测 50-200ms),
+  只有罐里还没有智慧树 cookie 时才开页面;
+- `captureCookiesFromBrowser` 用 `Storage.getCookies`,**不要用** `Network.getCookies`
+  不带 `urls` 的老形式 —— 后者只返回当前页面看得到的 cookie(页面在 about:blank 时返回 0 个)。
+
+智慧树导航约定(`browser.go`):
+- `navigate`(等 load)只留给乐学的 JSON 工作页;智慧树一律用 `navigateFast` /
+  `navigateReady`。这些页面都是 SPA、未登录还会自己跳登录页,等 load 实测能被拖到 20 秒,
+  而真正需要的只是新的执行上下文可用(0.1-0.5 秒)。
+- 需要第二个标签页时用 `siblingTab()`;它的父上下文 **必须是浏览器上下文**(`s.tab`),
+  传 allocator 会让 chromedp 新启一个浏览器进程(报 "chrome failed to start")。
+- 共享课的网关预热先打一次真实请求,通了就完全不碰页面;不通才开页面并按「请求真能通」轮询,
+  不再有固定 `Sleep(4s)`。细节与实测数据见 `docs/zhihuishu-api.md` §7。
+
 新增数据源时同步 `loginstate.go`:`recordSource` 记一份最近结论,设置页的登录状态与
 「检查登录状态」才会覆盖到它(键名在 `sourceXxx` 常量里加)。
 

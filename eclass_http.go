@@ -305,7 +305,7 @@ func itemFromActivity(zy, listKey string, x map[string]any) (Item, bool) {
 //
 // 返回值里的 Courses 来自 /api/my-courses,调用方并进课程表即可。
 func collectEclass(s *browserSession) (*eclassCollected, error) {
-	if len(sessionCookies().snapshot()) > 0 {
+	if sessionCookies().hasScope("bit.edu.cn") {
 		res, err := collectEclassHTTP()
 		if err == nil {
 			return res, nil

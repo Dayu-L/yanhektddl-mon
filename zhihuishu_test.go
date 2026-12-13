@@ -267,3 +267,40 @@ func TestZhsProbeUnauthenticated(t *testing.T) {
 	}
 	t.Logf("智慧树登录探测:已登录=%v", ok)
 }
+
+// 纯 HTTP 登录探测的判定口径:平台未登录时返回的是 HTTP 200 + code 403 +
+// result:null(不是 401),所以只能看 result;被网关/风控拦成 HTML 时算「不可信」,
+// 交给页面探测,而不是当成「未登录」去催用户登录。
+func TestZhsParseLoginUser(t *testing.T) {
+	cases := []struct {
+		name     string
+		body     string
+		loggedIn bool
+		sure     bool
+	}{
+		{"已登录", `{"code":200,"result":{"uuid":"u-1","realName":"张三"}}`, true, true},
+		{"已登录(只有 username)", `{"result":{"username":"2023001"}}`, true, true},
+		{"未登录(实测应答)", `{"result":null,"code":403,"message":"未登录","errMsg":null}`, false, true},
+		{"result 为空对象", `{"result":{},"code":200}`, false, true},
+		{"HTML 登录页", `<!DOCTYPE html><html><body>login</body></html>`, false, false},
+		{"空响应", ``, false, false},
+	}
+	for _, c := range cases {
+		gotIn, gotSure := zhsParseLoginUser([]byte(c.body))
+		if gotIn != c.loggedIn || gotSure != c.sure {
+			t.Errorf("%s:得到 (loggedIn=%v, sure=%v),想要 (%v, %v)",
+				c.name, gotIn, gotSure, c.loggedIn, c.sure)
+		}
+	}
+}
+
+// 登录直链的 service 必须指回智慧课程域(登录完直接落在数据页),
+// 否则登录成功后还要多跳一次整页加载。
+func TestZhsLoginEntryURL(t *testing.T) {
+	if !strings.HasPrefix(zhsLoginEntryURL, "https://login.zhihuishu.com/?") {
+		t.Fatalf("登录直链应落到 login.zhihuishu.com,实际 %s", zhsLoginEntryURL)
+	}
+	if !strings.Contains(zhsLoginEntryURL, "service=https%3A%2F%2Fai-smart-course-student-pro.zhihuishu.com%2F") {
+		t.Fatalf("service 应编码后指回智慧课程域,实际 %s", zhsLoginEntryURL)
+	}
+}

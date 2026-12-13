@@ -14,7 +14,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/chromedp/cdproto/network"
+	"github.com/chromedp/cdproto/storage"
 	"github.com/chromedp/chromedp"
 )
 
@@ -45,6 +45,12 @@ const (
 
 	// zhsShareZYPrefix 共享课在快照里的 zy 前缀(与智慧课程 zhs:ai: 区分)
 	zhsShareZYPrefix = "zhs:share:"
+
+	// zhsWarmUpTO 预热作业考试页后等网关就绪的上限(原固定 sleep 4 秒,实测页面
+	// 0.3-1.5 秒就把会话 Cookie 种好了,剩下的都是白等)
+	zhsWarmUpTO = 6 * time.Second
+	// zhsWarmUpGap 预热轮询间隔:一次真实请求 ~60ms,150ms 足够密
+	zhsWarmUpGap = 150 * time.Millisecond
 )
 
 // 作业/考试接口的 flag:1=未提交 2=已提交
@@ -285,10 +291,14 @@ type zhsHTTP struct {
 const zhsReferer = "https://onlineweb.zhihuishu.com/onlinestuh5"
 
 // newZhsHTTP 从浏览器里取 .zhihuishu.com 的 Cookie 与 User-Agent。
+//
+// Cookie 用 Storage.getCookies(整个浏览器上下文)而不是 Network.getCookies:
+// 后者不带 urls 时只返回当前页面能看到的那些,标签页停在 about:blank / 别的域时
+// 会拿到 0 个,把「已登录」误判成没凭据。
 func newZhsHTTP(s *browserSession) (*zhsHTTP, error) {
 	nctx, cancel := context.WithTimeout(s.tab, actionTO)
 	defer cancel()
-	res, err := chromedp.Call(nctx, network.GetCookies, network.GetCookiesParams{})
+	res, err := chromedp.Call(nctx, storage.GetCookies, storage.GetCookiesParams{})
 	if err != nil {
 		return nil, fmt.Errorf("读取智慧树 Cookie 失败:%w", err)
 	}
@@ -390,9 +400,9 @@ func collectZhsShare(s *browserSession) ([]Course, []Item, error) {
 		return nil, nil, nil
 	}
 
-	// 2) 预热作业/考试网关,再重新取一次 Cookie
-	zhsWarmUpExamHosts(s, courses[0])
-	if h, err = newZhsHTTP(s); err != nil {
+	// 2) 确保作业/考试网关可用(同一会话里网关 Cookie 通常还在,就不用开页面预热),
+	//    再拿带着最新 cookie 的客户端。
+	if h, err = zhsEnsureExamGateways(s, courses[0]); err != nil {
 		return nil, nil, err
 	}
 
@@ -441,18 +451,71 @@ func collectZhsShare(s *browserSession) ([]Course, []Item, error) {
 	return outCourses, outItems, nil
 }
 
-// zhsWarmUpExamHosts 预热作业/考试网关。
+// zhsEnsureExamGateways 确保作业/考试网关可用,并返回带上最新 Cookie 的客户端。
 //
 // studentexam-api / taurusexam-api 除了 .zhihuishu.com 的 CAS Cookie,还要各自域下
 // 的会话 Cookie;这些只有真正打开过「作业考试」页(H5)才会下发。没预热时 POST
 // 会被回成智慧树登录页的 HTML —— 这是实测踩到的坑,不是密钥或参数问题。
-func zhsWarmUpExamHosts(s *browserSession, c zhsShareCourse) {
-	if err := s.navigate(zhsSharePageURL(c), 0); err != nil {
-		logger.Printf("[智慧树] 预热作业考试页失败:%v", err)
-		return
+//
+// 但「预热」不等于「打开页面死等 4 秒」:
+//   - 同一浏览器会话里网关 Cookie 通常还在,先用一次真实请求试通(约 60ms),
+//     通了就完全不碰页面;
+//   - 不通才打开作业考试页,并以「请求真的能通」为准轮询,通则立即返回
+//     (实测 0.3-1.5 秒),不再有固定白等。
+func zhsEnsureExamGateways(s *browserSession, c zhsShareCourse) (*zhsHTTP, error) {
+	h, err := newZhsHTTP(s)
+	if err != nil {
+		return nil, err
 	}
-	// 页面加载后自己会打两次网关接口,顺便把 Cookie 种下来;给它几秒
-	time.Sleep(4 * time.Second)
+	if zhsExamGatewayReady(h, c) {
+		return h, nil
+	}
+	// 复用同一个标签页会走 hash 路由:不阻塞导航即可,就绪与否由下面的真实请求判
+	if err := s.navigateFast(zhsSharePageURL(c)); err != nil {
+		logger.Printf("[智慧树] 预热作业考试页失败:%v", err)
+		return h, nil // 尽力而为:让后面的请求自己报错,不在预热阶段吞掉整段数据
+	}
+	deadline := time.Now().Add(zhsWarmUpTO)
+	for time.Now().Before(deadline) {
+		time.Sleep(zhsWarmUpGap)
+		nh, err := newZhsHTTP(s)
+		if err != nil {
+			continue // Cookie 可能还没种全,下一轮再看
+		}
+		h = nh
+		if zhsExamGatewayReady(h, c) {
+			return h, nil
+		}
+	}
+	logger.Printf("[智慧树] 预热作业考试页超时(%s 内网关仍不可用)", zhsWarmUpTO)
+	return h, nil
+}
+
+// zhsExamGatewayReady 用真实请求判断两个作业/考试网关是否已就绪。
+// 作业与考试是两个独立网关(studentexam-api / taurusexam-api),各自的会话
+// Cookie 要分别验 —— 只看一个的话,另一个没预热就会白丢一门课的考试。
+// 只把「拿到登录页 HTML / 401・30x」当成没就绪;键算不出来、形状变了之类的
+// 问题与预热无关,直接算就绪,交给正式请求去报错。
+func zhsExamGatewayReady(h *zhsHTTP, c zhsShareCourse) bool {
+	return zhsGatewayReady(h, zhsShareHomeworkAPI,
+		zhsShareHomeworkPayload(string(c.RecruitID), string(c.CourseID), zhsFlagPending)) &&
+		zhsGatewayReady(h, zhsShareExamAPI,
+			zhsShareExamPayload(string(c.RecruitID), string(c.CourseID), zhsFlagPending))
+}
+
+func zhsGatewayReady(h *zhsHTTP, endpoint, payload string) bool {
+	secret, err := aesSecret(payload, zhsShareAESKey, zhsSiteAESIv)
+	if err != nil {
+		return true
+	}
+	res, err := h.postFormResult(endpoint, secret)
+	if err != nil {
+		return false
+	}
+	if res.authFailed() || looksLikeHTML(res.Body) {
+		return false
+	}
+	return true
 }
 
 // looksLikeHTML 网关回登录页/风控页时是 HTML,解析 JSON 必然失败。

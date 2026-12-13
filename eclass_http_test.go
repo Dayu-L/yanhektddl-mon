@@ -164,3 +164,23 @@ func TestEclassNotLoggedInDetection(t *testing.T) {
 		}
 	}
 }
+
+// 两个平台共用一个 cookie 罐:乐学那边「要不要试纯 HTTP」必须按自己的域判,
+// 不能看罐里有没有东西(否则只登了智慧树时,乐学会白试一轮纯 HTTP)。
+func TestSessionJarHasScope(t *testing.T) {
+	jar := newSessionJar(nil)
+	if jar.hasScope("zhihuishu.com") || jar.hasScope("bit.edu.cn") {
+		t.Fatal("空罐不该命中任何域")
+	}
+	jar.putLocked(storedCookie{Name: "session", Value: "v", Domain: ".bit.edu.cn", Path: "/"})
+	if !jar.hasScope("bit.edu.cn") {
+		t.Fatal("应命中 bit.edu.cn")
+	}
+	if jar.hasScope("zhihuishu.com") {
+		t.Fatal("不该命中 zhihuishu.com")
+	}
+	jar.putLocked(storedCookie{Name: "CASTGC", Value: "v", Domain: "onlineservice-api.zhihuishu.com", Path: "/"})
+	if !jar.hasScope("zhihuishu.com") {
+		t.Fatal("host-only 的智慧树 cookie 也应命中 zhihuishu.com")
+	}
+}
