@@ -222,8 +222,8 @@ func TestBuildReportUsesExplicitStatusAndURL(t *testing.T) {
 	}
 }
 
-// 登录轮询用的探测表达式必须是「零参函数 -> Promise」,pollProbe 会包成
-// (<expr>)() 后按 {ok:bool} 解析。判登录只认免签的 getLoginUserInfo:
+// 登录轮询用的探测表达式必须是「零参函数 -> Promise」,轮询会包成
+// (<expr>)() 后按 {ok:bool} 解析。判登录只认 login/isLogin 的 rt:
 // 课程列表为空不能当「没登录」(会把还没输完密码的窗口提前关掉)。
 func TestZhsLoginProbeExpr(t *testing.T) {
 	secret, err := zhsSecret()
@@ -239,8 +239,11 @@ func TestZhsLoginProbeExpr(t *testing.T) {
 	if strings.Count(jsZhsLoginReady, "() =>") != 1 {
 		t.Fatal("只应包一层零参函数")
 	}
-	if !strings.Contains(jsZhsLoginReady, "getLoginUserInfo") {
-		t.Fatal("登录探测应请求 getLoginUserInfo")
+	if !strings.Contains(jsZhsLoginReady, "zhsuser/login/isLogin") {
+		t.Fatal("登录探测应请求 zhsuser/login/isLogin")
+	}
+	if strings.Contains(jsZhsLoginReady, "getLoginUserInfo") {
+		t.Fatal("不要用 getLoginUserInfo 判登录:机构登录的有效会话也会被它判成未登录")
 	}
 	if strings.Contains(jsZhsLoginReady, "queryStudentAICourseList") {
 		t.Fatal("登录探测不应依赖课程列表(空列表不等于未登录)")
@@ -268,25 +271,26 @@ func TestZhsProbeUnauthenticated(t *testing.T) {
 	t.Logf("智慧树登录探测:已登录=%v", ok)
 }
 
-// 纯 HTTP 登录探测的判定口径:平台未登录时返回的是 HTTP 200 + code 403 +
-// result:null(不是 401),所以只能看 result;被网关/风控拦成 HTML 时算「不可信」,
-// 交给页面探测,而不是当成「未登录」去催用户登录。
-func TestZhsParseLoginUser(t *testing.T) {
+// 纯 HTTP 登录探测的判定口径:只看 login/isLogin 的 rt 字段。
+// 实测带有效 CAS cookie 时 {"rt":true},无 cookie / 假 cookie 时 {"rt":false};
+// 被网关/风控拦成 HTML、或接口改版少了 rt 时算「不可信」,交给页面探测,
+// 而不是当成「未登录」去催用户登录。
+func TestZhsParseLoginCheck(t *testing.T) {
 	cases := []struct {
 		name     string
 		body     string
 		loggedIn bool
 		sure     bool
 	}{
-		{"已登录", `{"code":200,"result":{"uuid":"u-1","realName":"张三"}}`, true, true},
-		{"已登录(只有 username)", `{"result":{"username":"2023001"}}`, true, true},
-		{"未登录(实测应答)", `{"result":null,"code":403,"message":"未登录","errMsg":null}`, false, true},
-		{"result 为空对象", `{"result":{},"code":200}`, false, true},
+		{"已登录(实测应答)", `{"status":200,"currentTime":1797159173521,"msg":"请求成功","rt":true}`, true, true},
+		{"未登录(实测应答)", `{"status":200,"currentTime":1797159173578,"msg":"请求成功","rt":false}`, false, true},
+		{"没有 rt 字段", `{"status":200,"msg":"请求成功"}`, false, false},
+		{"getLoginUserInfo 的老应答不再采信", `{"result":null,"code":403,"message":"未登录"}`, false, false},
 		{"HTML 登录页", `<!DOCTYPE html><html><body>login</body></html>`, false, false},
 		{"空响应", ``, false, false},
 	}
 	for _, c := range cases {
-		gotIn, gotSure := zhsParseLoginUser([]byte(c.body))
+		gotIn, gotSure := zhsParseLoginCheck([]byte(c.body))
 		if gotIn != c.loggedIn || gotSure != c.sure {
 			t.Errorf("%s:得到 (loggedIn=%v, sure=%v),想要 (%v, %v)",
 				c.name, gotIn, gotSure, c.loggedIn, c.sure)

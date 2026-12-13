@@ -24,6 +24,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/network"
 	"github.com/chromedp/cdproto/storage"
 	"github.com/chromedp/chromedp"
 )
@@ -330,6 +332,59 @@ func captureCookiesFromBrowser(s *browserSession) error {
 	}
 	jar.mu.Unlock()
 	saveSessionCookies()
+	return nil
+}
+
+// seedBrowserCookies 把会话罐里某个域下的 cookie 灌进浏览器。
+//
+// 为什么需要:浏览器里的会话 cookie(智慧树的 CASTGC/CASLOGC 就是)关窗即丢,
+// 而罐里那份还在有效期内。不灌回去的话,每轮刷新都等于「没登录」:
+// 登录探测说已登录(纯 HTTP 用罐),抓取却是 401(页面用浏览器),
+// 用户会被莫名其妙地反复要求登录。
+//
+// 只写不删:罐里过期的条目跳过。调用方应先 capture 再 seed,
+// 浏览器自己更新过的值才不会被罐里的旧值盖住。
+func seedBrowserCookies(s *browserSession, suffix string) error {
+	suffix = strings.ToLower(strings.TrimPrefix(suffix, "."))
+	nj := sessionCookies()
+	nj.mu.Lock()
+	params := make([]*network.CookieParam, 0, 64)
+	now := time.Now().Unix()
+	for _, c := range nj.cookies {
+		d := strings.ToLower(strings.TrimPrefix(c.Domain, "."))
+		if d != suffix && !strings.HasSuffix(d, "."+suffix) {
+			continue
+		}
+		if c.Expires > 0 && now >= c.Expires {
+			continue
+		}
+		path := c.Path
+		if path == "" {
+			path = "/"
+		}
+		p := &network.CookieParam{
+			Name: c.Name, Value: c.Value, Domain: c.Domain, Path: path,
+			Secure: c.Secure, HTTPOnly: c.HTTPOnly,
+		}
+		if c.Expires > 0 {
+			p.Expires = cdp.TimeSinceEpoch(c.Expires)
+		}
+		params = append(params, p)
+	}
+	nj.mu.Unlock()
+	if len(params) == 0 {
+		return nil
+	}
+	nctx, cancel := context.WithTimeout(s.tab, actionTO)
+	defer cancel()
+	_, err := chromedp.Run(nctx, func(ctx context.Context, t *chromedp.Target) (chromedp.Void, error) {
+		_, e := cdp.Call(ctx, t, network.SetCookies, network.SetCookiesParams{Cookies: params})
+		return chromedp.Void{}, e
+	})
+	if err != nil {
+		return fmt.Errorf("写入浏览器 Cookie 失败:%w", err)
+	}
+	logger.Printf("[会话] 已把 %d 个 %s cookie 灌回浏览器", len(params), suffix)
 	return nil
 }
 

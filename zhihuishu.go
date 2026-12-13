@@ -44,8 +44,12 @@ const (
 		"https%3A%2F%2Fai-smart-course-student-pro.zhihuishu.com%2F"
 	// 课程列表接口(返回 courseId / classId / linkUrl 等)
 	zhsAICourseAPI = "https://onlineservice-api.zhihuishu.com/gateway/t/v1/student/queryStudentAICourseList"
-	// 登录态探测接口:免签(/gateway/f/),返回 result.uuid / realName,未登录时没有 result
-	zhsLoginUserAPI = "https://onlineservice-api.zhihuishu.com/gateway/f/v1/login/getLoginUserInfo"
+	// 登录态探测接口:rt:true / rt:false。
+	// 实测(2026-12,用真实登录后的 cookie 对照):
+	//   · 带 CAS cookie → {"rt":true}(254ms;热 80ms);
+	//   · 无 cookie / 假 cookie → {"rt":false};
+	//   · 对智慧课程域放开了 CORS(Access-Control-Allow-Origin 回显),页面内也能用。
+	zhsLoginCheckAPI = "https://user.zhihuishu.com/zhsuser/login/isLogin"
 	// 任务列表接口:taskType 1=作业测试 2=考试 3=话题讨论
 	//              status  0=未完成/进行中 1=已完成/已结束
 	zhsAITaskAPI = "https://kg-run-student.zhihuishu.com/student/gateway/t/task/taskList"
@@ -377,7 +381,11 @@ func pollZhsLogin(s *browserSession, timeout time.Duration) bool {
 }
 
 // zhsLoginStateHTTP 用会话罐里的智慧树 cookie 纯 HTTP 探一次登录态。
-// 实测 50-200ms,而「开页面再 eval」要 0.5-6.5 秒。
+// 实测 55-250ms,而「开页面再 eval」要 0.5-6.5 秒。
+//
+// 判据是 `zhsuser/login/isLogin` 的 rt 字段。**不要用 getLoginUserInfo**:
+// 实测它对机构登录(CAS)的有效会话也一律回 HTTP 200 + code:403 + result:null,
+// 拿它判登录会出现「明明登录成功却一直等到超时」。
 //
 // 返回 (已登录, 结论是否可信):罐里没有可用的智慧树 cookie、或请求本身失败时
 // 不可信,调用方回落到页面探测。
@@ -386,7 +394,7 @@ func pollZhsLogin(s *browserSession, timeout time.Duration) bool {
 // result 为 null**。所以这里只能看 result,不能看状态码。
 func zhsLoginStateHTTP() (bool, bool) {
 	jar := sessionCookies()
-	u, err := url.Parse(zhsLoginUserAPI)
+	u, err := url.Parse(zhsLoginCheckAPI)
 	if err != nil {
 		return false, false
 	}
@@ -394,7 +402,7 @@ func zhsLoginStateHTTP() (bool, bool) {
 		return false, false // 罐里没有智慧树凭据(首次运行/升级后),交给页面探测
 	}
 	req, err := http.NewRequest(http.MethodGet,
-		zhsLoginUserAPI+"?time="+strconv.FormatInt(time.Now().UnixMilli(), 10), nil)
+		zhsLoginCheckAPI+"?time="+strconv.FormatInt(time.Now().UnixMilli(), 10), nil)
 	if err != nil {
 		return false, false
 	}
@@ -411,32 +419,24 @@ func zhsLoginStateHTTP() (bool, bool) {
 		logger.Printf("[智慧树] 纯 HTTP 探测 HTTP %d,转页面探测", resp.StatusCode)
 		return false, false
 	}
-	if loggedIn, sure := zhsParseLoginUser(body); sure {
+	if loggedIn, sure := zhsParseLoginCheck(body); sure {
 		return loggedIn, true
 	}
 	logger.Printf("[智慧树] 纯 HTTP 探测响应不是 JSON(%q),转页面探测", head(string(body), 120))
 	return false, false
 }
 
-// zhsParseLoginUser 判定一次 getLoginUserInfo 应答。
-// 返回 (已登录, 结论可信):不是 JSON 就不可信(可能被风控/网关拦成 HTML),
-// JSON 但没有 result 就是明确未登录(实测 HTTP 200 + code 403 + message 未登录)。
-func zhsParseLoginUser(body []byte) (loggedIn, sure bool) {
+// zhsParseLoginCheck 判定一次 login/isLogin 应答。
+// `{"rt":true}` 已登录,`{"rt":false}` 明确未登录;不是 JSON、或没带 rt 字段
+// (被风控/网关拦成 HTML、接口改版)就算「不可信」,交给页面探测。
+func zhsParseLoginCheck(body []byte) (loggedIn, sure bool) {
 	var res struct {
-		Result *struct {
-			UUID     string `json:"uuid"`
-			Username string `json:"username"`
-			RealName string `json:"realName"`
-		} `json:"result"`
-		Code int `json:"code"`
+		RT *bool `json:"rt"`
 	}
-	if json.Unmarshal(body, &res) != nil {
+	if json.Unmarshal(body, &res) != nil || res.RT == nil {
 		return false, false
 	}
-	if res.Result != nil && (res.Result.UUID != "" || res.Result.Username != "" || res.Result.RealName != "") {
-		return true, true
-	}
-	return false, true
+	return *res.RT, true
 }
 
 // openZhsAIPage 把浏览器停到智慧课程域(签名 SDK 与三个网关的 CORS 都在这里)。
@@ -579,6 +579,11 @@ func collectZhihuishu(s *browserSession) ([]Course, []Item, error) {
 	//     只靠「上次采集时存的那份」的话,超过 7 天没用就会把有效会话误判成失效。
 	if cerr := captureCookiesFromBrowser(s); cerr != nil {
 		logger.Printf("[智慧树] 读取浏览器会话失败:%v", cerr)
+	}
+	// 浏览器里的会话 cookie 关窗即丢,罐里那份还在有效期内 —— 先灌回浏览器,
+	// 否则会出现「探测说已登录、抓取却 401」这种自相矛盾的状态。
+	if serr := seedBrowserCookies(s, "zhihuishu.com"); serr != nil {
+		logger.Printf("[智慧树] 恢复浏览器会话失败:%v", serr)
 	}
 	// 罐里有凭据且服务端明确说没登录:直接上报,不用为「确认一眼」开页面。
 	// (未登录时导航去智慧课程域只会被甩到登录页,白花 0.3-4 秒)

@@ -25,7 +25,8 @@
 | 主要 Cookie | `CASTGC`、`CASLOGC`、`jt-cas`、`SERVERID`、`__snaker__id`、`gdxidpyhxdE`、`exitRecod_<uuid>` |
 | 智慧课程页面额外 Cookie | `o_session_id`、`acw_tc` |
 | 用户标识 | `CASLOGC` 是 JSON，其 `.uuid` 即业务 `uuid`，部分接口把它作为查询参数 `uuid=` 传递 |
-| 个性化信息 | `GET https://onlineservice-api.zhihuishu.com/gateway/f/v1/login/getLoginUserInfo?time=<ms>` → `{result:{realName, headPicUrl, uuid, username}}`【实测】 |
+| 个性化信息 | `GET https://onlineservice-api.zhihuishu.com/gateway/f/v1/login/getLoginUserInfo?time=<ms>` → `{result:{realName, headPicUrl, uuid, username}}`【实测】**但对机构登录(CAS)会话已失效,不能用来判登录,见 §1.1** |
+| 登录态 | `GET https://user.zhihuishu.com/zhsuser/login/isLogin` → `{status,currentTime,msg,rt}`，`rt:true` 即已登录【2026-12 实测】 |
 
 结论：沿用现有 Edge 专用 profile 登录一次，之后所有接口都能在页面内以 `fetch(url, {credentials:'include'})` 调通；Go 侧无需处理登录流程，只需保证 profile 已登录、会话过期时提示重登。
 
@@ -35,16 +36,25 @@
   `https://login.zhihuishu.com/?origin=zhs&service=.../gateway/f/v1/login/gologin?...`【实测】；
   登录完成后由 `service` 参数跳回学生首页。轮询期间页面在 `login.*` 域上，探测必须先按
   「当前是登录页」判掉，别在那儿发跨域请求。
-- **判登录只认 `getLoginUserInfo`**：未登录时它不报错，只是没有 `result`（`result` 为空对象/缺失）；
-  登录后返回 `uuid` / `realName` / `username`。从 `onlineweb.zhihuishu.com` 与
-  `ai-smart-course-student-pro.zhihuishu.com` 域内 `fetch` 都能通（CORS 已放开），
-  所以登录轮询可以直接在登录页之外的任意智慧树页面里跑。
+- **判登录只认 `zhsuser/login/isLogin` 的 `rt`**（2026-12 起）：
+  `GET https://user.zhihuishu.com/zhsuser/login/isLogin` → `{"status":200,"rt":true}`。
+  实测口径（同一份「真实登录后」的 cookie 对照）：
+
+  | 请求 | 结果 |
+  | --- | --- |
+  | `isLogin` + 有效 CAS cookie | `rt:true`（254 ms；热 80 ms） |
+  | `isLogin` 无 cookie / 假 cookie | `rt:false` |
+  | `getLoginUserInfo` + **同一份有效 CAS cookie** | `{"result":null,"code":403,"message":"未登录"}` ❌ |
+
+  也就是说 **`getLoginUserInfo` 对「机构登录」的会话一律回未登录**（老版本曾用它判登录，
+  结果就是「明明登录成功却一直等到超时」）。`isLogin` 对智慧课程域放开了 CORS
+  （`Access-Control-Allow-Origin` 回显），所以页面内 `fetch` 也能用。
 - **不要用课程列表判登录**：未登录 / 半登录态下 `queryStudentAICourseList` 也可能回
   HTTP 200 + 空数组。拿它当登录判据会出现两种故障：登录轮询提前判成功（还没输完密码窗口就被关掉）、
-  状态显示「已登录」但课程与作业为空。课程列表只用来取数据，登录态一律走 `getLoginUserInfo`。
-- **`getLoginUserInfo` 可以纯 HTTP 调**（带 cookie 即可，不需要页面）：实测 50-200 ms，
-  比「开页面再 eval」快一个数量级。未登录时它是 HTTP 200 + `code:403` + `result:null`，
-  判据看 `result`。本程序默认走这条快路径，只有会话罐里还没有智慧树 cookie 时才开页面探。
+  状态显示「已登录」但课程与作业为空。课程列表只用来取数据。
+- **`isLogin` 可以纯 HTTP 调**（带 cookie 即可，不需要页面）：实测 55-250 ms，
+  比「开页面再 eval」快一个数量级。本程序默认走这条快路径，只有会话罐里还没有
+  智慧树 cookie 时才开页面探。
 - 登录页直链不要自己拼 `service`：从智慧课程域跳出去的 URL 是
   `https://login.zhihuishu.com/?source=20&service=<ai-smart-course-student-pro 域>`，
   登录完直接落在数据页（比先开学生首页少一次整页加载）。详见 §7。
@@ -364,7 +374,7 @@ payload: {}   # 实测同样 200
 ### 7.1 结论（已落地）
 
 1. **判登录不必开页面**：会话罐里有 `zhihuishu.com` 的 cookie 时，Go 侧直接打
-   `getLoginUserInfo`（50-200 ms）。罐里没凭据（首次运行/升级后）才开页面探一次，
+   `zhsuser/login/isLogin`（55-250 ms，看 `rt`）。罐里没凭据（首次运行/升级后）才开页面探一次，
    探完把整罐 cookie 收进来，之后一直走快路径。
 2. **登录直链 + `service` 指回数据页**：`login.zhihuishu.com/?source=20&service=<ai 域>`。
    这串参数不是猜的 —— 未登录时智慧课程域自己跳出去的 URL 就是它（实测逐字一致）。
@@ -390,8 +400,14 @@ payload: {}   # 实测同样 200
 
 ### 7.2 踩过的坑
 
-- `getLoginUserInfo` 未登录时是 **HTTP 200 + `code:403` + `result:null`**，不是 401；
-  判登录只能看 `result`，看状态码会把「未登录」当成接口异常。
+- **别再用 `getLoginUserInfo` 判登录**：它对机构登录的有效会话也回
+  HTTP 200 + `code:403` + `result:null`（2026-12 实测），线上表现为「登录成功后窗口一直等到
+  120 秒超时」。改用 `zhsuser/login/isLogin` 的 `rt`。两个接口都是 HTTP 200，
+  所以状态码永远不是判据。
+- **会话 cookie 关窗即丢**：`CASTGC`/`CASLOGC` 都是 session cookie，浏览器一关就没了；
+  而罐里那份还在有效期。所以每轮采集要先 `captureCookiesFromBrowser`(浏览器→罐)
+  再 `seedBrowserCookies`(罐→浏览器),否则会出现「探测说已登录、抓取却 401」这种
+  自相矛盾的状态,用户被反复要求登录。
 - `Network.getCookies` **不带 `urls`** 时只返回「当前页面能看到的」cookie：页面在
   `about:blank` 时返回 0 个，`sso`/`keycloak`/智慧树那几层全丢。整罐 cookie 要用
   `Storage.getCookies`（`captureCookiesFromBrowser` / `newZhsHTTP` 已改）。

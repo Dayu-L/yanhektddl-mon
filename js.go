@@ -178,9 +178,11 @@ const jsZhsAICourses = `async (secretStr) => {
   } catch (e) { return JSON.stringify({ok: false, why: String(e)}); }
 }`
 
-// 智慧树 · 登录态探测(免签接口 getLoginUserInfo,任意 zhihuishu.com 页面内可执行)。
+// 智慧树 · 登录态探测(zhsuser/login/isLogin 的 rt 字段,任意 zhihuishu.com 页面内可执行)。
 // 不能用「课程列表是否为空」判登录:实测未登录时列表接口也可能回 200 + 空数组,
-// 登录轮询会因此误判成功、把还没输完密码的窗口关掉。这里只认用户信息。
+// 登录轮询会因此误判成功、把还没输完密码的窗口关掉。
+// 也不能用 getLoginUserInfo:实测它对机构登录(CAS)的有效会话也回 403/result:null,
+// 会把「登录成功」判成没登录(踩过,详见 docs/zhihuishu-api.md §1.1)。
 const jsZhsLoginReady = `async () => {
   if (!/(^|\.)zhihuishu\.com$/.test(location.hostname)) {
     return JSON.stringify({ok: false, why: 'login-page'});
@@ -189,13 +191,13 @@ const jsZhsLoginReady = `async () => {
     return JSON.stringify({ok: false, why: 'login-page'});
   }
   try {
-    const r = await fetch('` + zhsLoginUserAPI + `?time=' + Date.now(), {credentials: 'include'});
+    const r = await fetch('` + zhsLoginCheckAPI + `?time=' + Date.now(), {credentials: 'include'});
     if (!r.ok) return JSON.stringify({ok: false, why: 'HTTP ' + r.status});
     const txt = await r.text();
     let j = null;
     try { j = JSON.parse(txt); } catch (e) { return JSON.stringify({ok: false, why: 'not-json'}); }
-    const u = j.result || j.rt;
-    if (u && (u.uuid || u.username || u.realName)) return JSON.stringify({ok: true});
+    if (j && (j.rt === true || j.result === true)) return JSON.stringify({ok: true});
+    if (j && j.rt === undefined) return JSON.stringify({ok: false, why: 'no-rt'});
     return JSON.stringify({ok: false, why: 'no-user'});
   } catch (e) { return JSON.stringify({ok: false, why: String(e)}); }
 }`
