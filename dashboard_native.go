@@ -562,11 +562,17 @@ func dashboardNativeView(be *dashBackend) {
 
 	// 行渲染
 	rowView := func(r dashRow, mode string) {
+		// 标题颜色对齐网页版 .r-title:正文色(黑),弱化行(已完成/已忽略)用 muted、字重 400
+		titleStyle := s.Of(s.FontSize(14), s.FontWeight(s.Semibold), s.SingleLine(true),
+			s.TextColor(s.Palette.Text), s.Hover(s.TextColor(s.Palette.Text)))
+		if mode == "ignored" || mode == "done" {
+			titleStyle = s.Of(s.FontSize(14), s.FontWeight(s.Regular), s.SingleLine(true),
+				s.TextColor(s.Palette.TextMuted), s.Hover(s.TextColor(s.Palette.TextMuted)))
+		}
 		ui.Column().Style(s.Of(s.Gap(6), s.Padding(6, 2))).Children(func() {
 			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(10))).Children(func() {
 				ui.Column().Style(s.Of(s.Grow(1), s.MinWidth(0), s.Gap(2))).Children(func() {
-					ui.Link(r.Title, r.URL).Key("title-" + r.Key).
-						Style(s.Of(s.FontSize(14), s.FontWeight(s.Semibold), s.SingleLine(true)))
+					ui.Link(r.Title, r.URL).Key("title-" + r.Key).Style(titleStyle)
 					ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6))).Children(func() {
 						if r.Platform != "" {
 							ui.Text(r.Platform).Style(dashPlatformTag(r.Platform))
@@ -857,7 +863,8 @@ func dashboardNativeView(be *dashBackend) {
 													if hr, ok := heroOf(filtered()); ok {
 														be.OpenURL(hr.URL)
 													}
-												}).Style(s.Of(s.FontSize(18), s.FontWeight(s.Bold), s.SingleLine(true)))
+												}).Style(s.Of(s.FontSize(18), s.FontWeight(s.Bold), s.SingleLine(true),
+													s.TextColor(s.Palette.Text), s.Hover(s.TextColor(s.Palette.Text))))
 												ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6))).Children(func() {
 													ui.Show(func() bool {
 														hr, ok := heroOf(filtered())

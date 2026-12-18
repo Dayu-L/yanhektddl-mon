@@ -223,6 +223,9 @@ ui.Button(label).Style(base, s.When(active, selected))
 - 行:标题链接 + 平台标签 + 课程·类型(+ 无需提交)+ 日期/剩余时间 + 详情(展开 markdown,
   >800 字截断并提示)/打开 ↗/忽略(已忽略行是恢复);
 - 页脚:数据源说明 + 当前自动巡检设置。
+- 标题配色对齐网页版 `.r-title` / `.hero-title`:正文色(黑),弱化行(已完成/已忽略)
+  用 muted + 字重 400;`ui.Link` 默认是强调色(蓝),要显式 `s.TextColor(Palette.Text)`
+  并给 `s.Hover(s.TextColor(...))`(保留 Link 自带的 hover 下划线)。
 
 **有意为之的差异**
 - 网页版整行可点;原生版行本身不可点(标题即链接 + 「打开 ↗」按钮),避免按钮嵌在
