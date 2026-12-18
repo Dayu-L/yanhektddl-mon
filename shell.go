@@ -194,6 +194,10 @@ func openWindow() {
 		openLoginWindow(false)
 		return
 	}
+	if !dashboardBrowserEnabled() {
+		openNativeDashboardWindow()
+		return
+	}
 	width, height := defaultWindowSize(1180, 880) // 不小到挤,也不大到出屏
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:           appTitle,

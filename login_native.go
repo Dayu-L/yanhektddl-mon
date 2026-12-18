@@ -136,9 +136,12 @@ func realLoginBackend(fromBanner bool) *loginBackend {
 		OpenDashboard: func() {
 			openWindow()
 			// 速查窗口若已开着:重新加载一次,让新抓到的数据立刻出现
+			// (网页版走 Page().Reload(),原生版走 nativeDashReload)
 			if w := windowFor(roleDashboard); w != nil {
 				if p := w.Page(); p != nil {
 					p.Reload()
+				} else if nativeDashReload != nil {
+					nativeDashReload()
 				}
 			}
 		},

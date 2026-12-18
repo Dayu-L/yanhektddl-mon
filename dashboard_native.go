@@ -1,0 +1,979 @@
+package main
+
+// 速查页的原生 UI 版(P3)。网页版 web/dashboard.html 留作兜底
+// (`--web-dashboard` 或环境变量 YANHEK_WEB_DASHBOARD=1)。
+//
+// 结构与网页版一致:标题行(数据截至/设置/刷新)· 登录失效横幅 · 筛选胶囊
+// (来源单选 + 类型多选 + 清除)· 主卡片(最近一项大号倒计时 + 去完成)·
+// 分组卡片(已过期未提交 / 3 天内截止 / 7 天内截止 / 更远期任务 / 提交状态未知)·
+// 右轨(已忽略 / 已完成)· 页脚。
+//
+// 与网页版的两处有损转换:
+//   - 作业要求原文是 HTML,这边转 Markdown 后交给 ui/markdown(见 htmlmd.go);
+//   - 网页版整行可点,这边改为标题即链接 + 「打开 ↗」按钮(避免嵌套点击冒泡问题)。
+
+import (
+	"fmt"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/egoist/mygo"
+	s "github.com/egoist/mygo/style"
+	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/markdown"
+)
+
+// ---------------- 数据模型(与 /api/data 的 jrow 一一对应) ----------------
+
+type dashRow struct {
+	Course   string
+	Kind     string
+	Platform string
+	Title    string
+	End      string // RFC3339
+	Status   string
+	URL      string
+	DescMD   string // 作业要求原文 → Markdown(空 = 没有说明)
+	Key      string
+	Done     bool
+	NoNeed   bool
+	Auto     bool
+}
+
+func (r dashRow) endTime() time.Time {
+	t, _ := time.Parse(time.RFC3339, r.End)
+	return t
+}
+
+func (r dashRow) match(plat string, kinds []string) bool {
+	if plat != "all" && r.Platform != plat {
+		return false
+	}
+	if len(kinds) == 0 {
+		return true
+	}
+	for _, k := range kinds {
+		if r.Kind == k {
+			return true
+		}
+	}
+	return false
+}
+
+const (
+	secMissed  = "missed"
+	secUrgent  = "urgent"
+	secWeek    = "week"
+	secLater   = "later"
+	secUnknown = "unknown"
+	secDone    = "done"
+	secIgnored = "ignored"
+)
+
+// dashRowGroups 与网页版 ROW_GROUPS 同序(计数、筛选都按它走)。
+var dashRowGroups = []string{secMissed, secUrgent, secWeek, secLater, secUnknown, secDone, secIgnored}
+
+// dashKindOrder 类型胶囊的固定顺序,未知类型排后面。
+var dashKindOrder = []string{"作业", "考试/测验", "话题讨论", "问卷"}
+
+type dashVM struct {
+	OK        bool // 快照加载成功(否则页面显示"无法加载数据")
+	FetchedAt string
+	Missed    []dashRow
+	Urgent    []dashRow
+	Week      []dashRow
+	Later     []dashRow
+	Unknown   []dashRow
+	Done      []dashRow
+	Ignored   []dashRow
+	CourseCnt int
+	ItemCnt   int // 全部任务数(未筛选)/ 筛选后条数
+}
+
+func (d dashVM) section(sec string) []dashRow {
+	switch sec {
+	case secMissed:
+		return d.Missed
+	case secUrgent:
+		return d.Urgent
+	case secWeek:
+		return d.Week
+	case secLater:
+		return d.Later
+	case secUnknown:
+		return d.Unknown
+	case secDone:
+		return d.Done
+	case secIgnored:
+		return d.Ignored
+	}
+	return nil
+}
+
+// dashAllRows 按 ROW_GROUPS 顺序拼出所有行(网页版 rowsOf)。
+func dashAllRows(d dashVM) []dashRow {
+	out := make([]dashRow, 0, 32)
+	for _, g := range dashRowGroups {
+		out = append(out, d.section(g)...)
+	}
+	return out
+}
+
+func dashPlatforms(d dashVM) []string {
+	var seen []string
+	for _, r := range dashAllRows(d) {
+		if r.Platform == "" {
+			continue
+		}
+		dup := false
+		for _, p := range seen {
+			if p == r.Platform {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			seen = append(seen, r.Platform)
+		}
+	}
+	return seen
+}
+
+func dashKinds(d dashVM) []string {
+	var seen []string
+	for _, r := range dashAllRows(d) {
+		if r.Kind == "" {
+			continue
+		}
+		dup := false
+		for _, k := range seen {
+			if k == r.Kind {
+				dup = true
+				break
+			}
+		}
+		if !dup {
+			seen = append(seen, r.Kind)
+		}
+	}
+	known := []string{}
+	for _, k := range dashKindOrder {
+		for _, s := range seen {
+			if s == k {
+				known = append(known, k)
+				break
+			}
+		}
+	}
+	for _, s := range seen {
+		knownOne := false
+		for _, k := range dashKindOrder {
+			if s == k {
+				knownOne = true
+				break
+			}
+		}
+		if !knownOne {
+			known = append(known, s)
+		}
+	}
+	return known
+}
+
+// dashCountRows 计数口径与网页版一致:每组的数字反映"另一个维度当前选择"下的条数。
+func dashCountRows(d dashVM, plat string, kinds []string) int {
+	n := 0
+	for _, r := range dashAllRows(d) {
+		if r.match(plat, kinds) {
+			n++
+		}
+	}
+	return n
+}
+
+// dashFilter 按筛选条件裁剪数据并重算计数。
+func dashFilter(d dashVM, plat string, kinds []string) dashVM {
+	if plat == "all" && len(kinds) == 0 {
+		return d
+	}
+	out := dashVM{OK: d.OK, FetchedAt: d.FetchedAt}
+	pick := func(rows []dashRow) []dashRow {
+		var res []dashRow
+		for _, r := range rows {
+			if r.match(plat, kinds) {
+				res = append(res, r)
+			}
+		}
+		return res
+	}
+	out.Missed, out.Urgent, out.Week = pick(d.Missed), pick(d.Urgent), pick(d.Week)
+	out.Later, out.Unknown, out.Done, out.Ignored = pick(d.Later), pick(d.Unknown), pick(d.Done), pick(d.Ignored)
+	courses := map[string]bool{}
+	for _, r := range dashAllRows(out) {
+		courses[r.Course] = true
+	}
+	out.CourseCnt = len(courses)
+	out.ItemCnt = dashCountRows(d, plat, kinds)
+	return out
+}
+
+// ---------------- 文案格式化(与网页版 fmtLeft / fmtLive / fmtDate 对齐) ----------------
+
+func dashFmtDate(t time.Time) string {
+	return fmt.Sprintf("%02d-%02d %02d:%02d", int(t.Month()), t.Day(), t.Hour(), t.Minute())
+}
+
+// dashFmtLeft 「剩 3天2时 / 剩 5时3分 / 剩 12分 / 已过期」。
+func dashFmtLeft(ms time.Duration) string {
+	if ms < 0 {
+		return "已过期"
+	}
+	m := int(ms / time.Minute)
+	d, h := m/1440, (m%1440)/60
+	if d >= 1 {
+		return fmt.Sprintf("剩 %d天%d时", d, h)
+	}
+	if h >= 1 {
+		return fmt.Sprintf("剩 %d时%d分", h, m%60)
+	}
+	return fmt.Sprintf("剩 %d分", m)
+}
+
+// dashFmtLive 大号倒计时:「2天 01:43:25」或「01:43:25」或「已过期」。
+func dashFmtLive(ms time.Duration) string {
+	if ms < 0 {
+		return "已过期"
+	}
+	total := int(ms / time.Second)
+	d := total / 86400
+	hh := (total % 86400) / 3600
+	mm := (total % 3600) / 60
+	ss := total % 60
+	if d > 0 {
+		return fmt.Sprintf("%d天 %02d:%02d:%02d", d, hh, mm, ss)
+	}
+	return fmt.Sprintf("%02d:%02d:%02d", hh, mm, ss)
+}
+
+// ---------------- 后端 ----------------
+
+type dashBackend struct {
+	Load          func() dashVM
+	RefreshStart  func() error // 立即返回(true=已开始/已在跑)
+	RefreshStatus func() bool  // 刷新是否仍在跑
+	LoginRequired func() bool
+	Ignore        func(key string, ignored bool) error
+	OpenURL       func(url string)
+	OpenSettings  func()
+	OpenLogin     func(fromBanner bool)
+	AutoCheckText func() string
+}
+
+// dashboardBrowserEnabled 速查页是否用网页版(试点期兜底)。
+func dashboardBrowserEnabled() bool {
+	if webDashboardFlag {
+		return true
+	}
+	v := os.Getenv("YANHEK_WEB_DASHBOARD")
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+// nativeDashReload 原生速查窗口的"重新读快照"入口(登录成功后由登录窗口调用)。
+// 网页版走 Page().Reload();原生版调用它。
+var nativeDashReload func()
+
+func toDashRows(rs []*Row) []dashRow {
+	js := jrows(rs)
+	out := make([]dashRow, 0, len(js))
+	for _, j := range js {
+		out = append(out, dashRow{
+			Course: j.Course, Kind: j.Kind, Platform: j.Platform, Title: j.Title,
+			End: j.End, Status: j.Status, URL: j.URL, Key: j.Key,
+			Done: j.Done, NoNeed: j.NoNeed, Auto: j.Auto,
+			DescMD: htmlToMarkdown(j.Desc),
+		})
+	}
+	return out
+}
+
+// loadDashVM 直接从快照算速查页数据(与 apiData 同一套分组:buildReport)。
+func loadDashVM() dashVM {
+	snap, err := loadSnapshot()
+	if err != nil {
+		return dashVM{}
+	}
+	submitted := snap.SubmittedExams
+	if submitted == nil {
+		submitted = map[string][]interface{}{}
+	}
+	rep := buildReport(snap.Courses, snap.Items, submitted, 3, loadIgnored())
+	return dashVM{
+		OK:        true,
+		FetchedAt: snap.FetchedAt,
+		Missed:    toDashRows(rep.Bucket.Missed),
+		Urgent:    toDashRows(rep.Bucket.Urgent),
+		Week:      toDashRows(rep.Bucket.Week),
+		Later:     toDashRows(rep.Bucket.Later),
+		Unknown:   toDashRows(rep.Bucket.Unknown),
+		Done:      toDashRows(rep.Bucket.Done),
+		Ignored:   toDashRows(rep.Bucket.Ignored),
+		CourseCnt: len(snap.Courses),
+		ItemCnt:   len(rep.Rows),
+	}
+}
+
+func realDashBackend() *dashBackend {
+	return &dashBackend{
+		Load: loadDashVM,
+		RefreshStart: func() error {
+			// 已有刷新在跑(startRefresh 返回 false)也照样轮询等它结束
+			startRefresh(refreshDays)
+			return nil
+		},
+		RefreshStatus: refreshRunning,
+		LoginRequired: loginRequired,
+		Ignore:        func(key string, ignored bool) error { return setIgnored(key, ignored) },
+		OpenURL: func(u string) {
+			if strings.TrimSpace(u) == "" {
+				return
+			}
+			target := u
+			go func() { _ = mygo.Shell.OpenExternal(target) }()
+		},
+		OpenSettings: openSettingsWindow,
+		OpenLogin:    func(fromBanner bool) { openLoginWindow(fromBanner) },
+		AutoCheckText: func() string {
+			st := currentSettings()
+			if st.AutoCheck {
+				return "每天 " + st.CheckTime + " 自动巡检"
+			}
+			return "自动巡检已关闭"
+		},
+	}
+}
+
+// ---------------- 样式 ----------------
+
+var (
+	dashMuted = s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted))
+	dashCard  = s.Of(s.Background(s.Palette.Surface), s.Radius(12), s.Padding(16), s.Gap(10),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+	dashCardTight = s.Of(s.Background(s.Palette.Surface), s.Radius(12), s.Padding(8, 14), s.Gap(4),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border))
+	dashSectionTitle = s.Of(s.FontSize(15), s.FontWeight(s.Semibold))
+)
+
+func dashPlatformTag(platform string) s.Attr {
+	bg, fg := "#eef3fb", "#3a5f9e"
+	if platform == "智慧树" {
+		bg, fg = "#eaf6ee", "#2f7a4d"
+	}
+	return s.Of(s.FontSize(11), s.Padding(1, 6), s.Radius(6),
+		s.Background(s.Hex(bg)), s.TextColor(s.Hex(fg)), s.NoWrap(true))
+}
+
+// dashChip 筛选胶囊:选中态深底浅字,并且**显式成对**声明 hover/pressed 配色
+// (按钮自带的 hover 只换背景,不换文字颜色;见 docs/native-ui-feasibility.md §8)。
+func dashChip(key, label string, pressed func() bool, count func() int, onClick func()) ui.Element {
+	selected := s.Of(
+		s.Background(s.Palette.Text),
+		s.TextColor(s.Palette.InverseText),
+		s.Hover(s.Background(s.Palette.Text), s.TextColor(s.Palette.InverseText)),
+		s.Pressed(s.Background(s.Palette.Text), s.TextColor(s.Palette.InverseText)),
+		s.BorderColor(s.Palette.Text),
+	)
+	return ui.Button(func() string { return fmt.Sprintf("%s %d", label, count()) }).
+		Key(key).OnClick(onClick).Style(s.Of(
+		s.FontSize(12), s.Padding(4, 12), s.Radius(999),
+		s.Background(s.Palette.Surface),
+		s.TextColor(s.Palette.Text),
+		s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+		s.Pressed(s.Background(s.Palette.SurfacePressed), s.TextColor(s.Palette.Text)),
+		s.BorderWidth(1), s.BorderColor(s.Palette.Border),
+		s.Cursor(s.CursorPointer),
+	), s.When(pressed, selected))
+}
+
+// ---------------- 视图 ----------------
+
+// dashboardNativeView 是速查窗口的内容。
+func dashboardNativeView(be *dashBackend) {
+	ctx := ui.Current()
+
+	data := ui.NewSignalFunc(be.Load(), nil)
+	plat := ui.NewSignal("all")
+	kinds := ui.NewSignalFunc([]string{}, nil)
+	openMap := ui.NewSignalFunc(map[string]bool{}, nil)
+	expanded := ui.NewSignalFunc(map[string]bool{}, nil)
+	now := ui.NewSignal(ctx.Now())
+	refreshing := ui.NewSignal(false)
+	finding := ui.NewSignal("")
+	loginReq := ui.NewSignal(be.LoginRequired())
+	autoText := be.AutoCheckText()
+
+	// 每秒跳一次倒计时
+	var tick func()
+	tick = func() {
+		now.Set(ctx.Now())
+		ctx.After(time.Second, tick)
+	}
+	ctx.After(time.Second, tick)
+
+	// 登录失效状态:5 分钟对一次(与网页版一致)
+	var checkLogin func()
+	checkLogin = func() {
+		loginReq.Set(be.LoginRequired())
+		ctx.After(5*time.Minute, checkLogin)
+	}
+	ctx.After(5*time.Minute, checkLogin)
+
+	// 数据刷新后:清掉数据里已不存在的筛选值,再替换数据
+	applyData := func(vm dashVM) {
+		if p := plat.Get(); p != "all" {
+			found := false
+			for _, x := range dashPlatforms(vm) {
+				if x == p {
+					found = true
+					break
+				}
+			}
+			if !found {
+				plat.Set("all")
+			}
+		}
+		if ks := kinds.Get(); len(ks) > 0 {
+			avail := dashKinds(vm)
+			kept := make([]string, 0, len(ks))
+			for _, k := range ks {
+				for _, a := range avail {
+					if a == k {
+						kept = append(kept, k)
+						break
+					}
+				}
+			}
+			if len(kept) != len(ks) {
+				kinds.Set(kept)
+			}
+		}
+		data.Set(vm)
+	}
+	nativeDashReload = func() { applyData(be.Load()) }
+	ui.OnCleanup(func() { nativeDashReload = nil })
+
+	filtered := func() dashVM { return dashFilter(data.Get(), plat.Get(), kinds.Get()) }
+	filterActive := func() bool { return plat.Get() != "all" || len(kinds.Get()) > 0 }
+
+	setOpen := func(key string) {
+		m := openMap.Get()
+		next := make(map[string]bool, len(m)+1)
+		for k, v := range m {
+			next[k] = v
+		}
+		if next[key] {
+			delete(next, key)
+		} else {
+			next[key] = true
+		}
+		openMap.Set(next)
+	}
+	setExpanded := func(sec string) {
+		m := expanded.Get()
+		next := make(map[string]bool, len(m)+1)
+		for k, v := range m {
+			next[k] = v
+		}
+		next[sec] = true
+		expanded.Set(next)
+	}
+
+	// 「刷新数据」:启动全量刷新后轮询状态,结束后重读快照
+	pollGen := 0
+	var pollRefresh func(gen int)
+	pollRefresh = func(gen int) {
+		if gen != pollGen {
+			return
+		}
+		if be.RefreshStatus() {
+			ctx.After(800*time.Millisecond, func() { pollRefresh(gen) })
+			return
+		}
+		// 刚启动时 startRefresh 已经同步置了 running,这里看 false 就确实结束了
+		applyData(be.Load())
+		loginReq.Set(be.LoginRequired())
+		refreshing.Set(false)
+	}
+	doRefresh := func() {
+		if refreshing.Get() {
+			return
+		}
+		refreshing.Set(true)
+		finding.Set("")
+		if err := be.RefreshStart(); err != nil {
+			refreshing.Set(false)
+			finding.Set("刷新失败,请稍后点[刷新数据]重试。")
+			return
+		}
+		pollGen++
+		pollRefresh(pollGen)
+	}
+
+	doIgnore := func(key string, ignored bool) {
+		go func() {
+			err := be.Ignore(key, ignored)
+			ctx.Post(func() {
+				if err != nil {
+					finding.Set("忽略状态保存失败,请稍后重试。")
+					return
+				}
+				applyData(be.Load())
+			})
+		}()
+	}
+
+	togglePlat := func(p string) {
+		if plat.Get() == p {
+			plat.Set("all")
+		} else {
+			plat.Set(p)
+		}
+	}
+	toggleKind := func(k string) {
+		if k == "all" {
+			kinds.Set([]string{})
+			return
+		}
+		cur := kinds.Get()
+		next := make([]string, 0, len(cur))
+		found := false
+		for _, x := range cur {
+			if x == k {
+				found = true
+				continue
+			}
+			next = append(next, x)
+		}
+		if !found {
+			next = append(next, k)
+		}
+		kinds.Set(next)
+	}
+
+	// 行渲染
+	rowView := func(r dashRow, mode string) {
+		ui.Column().Style(s.Of(s.Gap(6), s.Padding(6, 2))).Children(func() {
+			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(10))).Children(func() {
+				ui.Column().Style(s.Of(s.Grow(1), s.MinWidth(0), s.Gap(2))).Children(func() {
+					ui.Link(r.Title, r.URL).Key("title-" + r.Key).
+						Style(s.Of(s.FontSize(14), s.FontWeight(s.Semibold), s.SingleLine(true)))
+					ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6))).Children(func() {
+						if r.Platform != "" {
+							ui.Text(r.Platform).Style(dashPlatformTag(r.Platform))
+						}
+						sub := r.Course + " · " + r.Kind
+						if r.NoNeed {
+							sub += " · 无需提交"
+						}
+						ui.Text(sub).Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted),
+							s.SingleLine(true), s.Grow(1), s.MinWidth(0)))
+					})
+				})
+				ui.Column().Style(s.Of(s.Align(s.End), s.Gap(2), s.Width(92))).Children(func() {
+					end := r.endTime()
+					ui.Text(dashFmtDate(end)).Style(s.Of(s.FontSize(13), s.TextColor(s.Palette.Text), s.NoWrap(true)))
+					ui.Text(func() string { return dashFmtLeft(end.Sub(now.Get())) }).Style(s.Of(
+						s.FontSize(12), s.NoWrap(true), s.TextColor(s.Palette.TextMuted)))
+				})
+				ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6), s.Justify(s.End))).Children(func() {
+					switch mode {
+					case "ignored":
+						if !r.Auto {
+							ui.Button("恢复").Key("unignore-" + r.Key).OnClick(func() { doIgnore(r.Key, false) })
+						}
+					case "done":
+						// 与网页版一致:已完成行不给操作按钮(标题本身可点)
+					default:
+						if r.DescMD != "" {
+							ui.Button(func() string {
+								if openMap.Get()[r.Key] {
+									return "收起"
+								}
+								return "详情"
+							}).Key("detail-" + r.Key).OnClick(func() { setOpen(r.Key) })
+						}
+						ui.Button("打开 ↗").Key("open-" + r.Key).OnClick(func() { be.OpenURL(r.URL) })
+						ui.Button("忽略").Key("ignore-" + r.Key).OnClick(func() { doIgnore(r.Key, true) })
+					}
+				})
+			})
+			ui.Show(func() bool { return r.DescMD != "" && openMap.Get()[r.Key] }, func() {
+				md := r.DescMD
+				if len([]rune(md)) > 800 {
+					md = truncateRunes(md, 800) + "\n\n……(完整说明见作业页)"
+				}
+				markdown.View(md, nil)
+			})
+		})
+	}
+
+	// 分组卡片
+	type secOpts struct {
+		title string
+		cap   int
+		mode  string
+		dot   bool
+	}
+	renderSection := func(sec string, opts secOpts, rows func() []dashRow) {
+		ui.Show(func() bool { return len(rows()) > 0 }, func() {
+			ui.Column().Style(dashCardTight).Children(func() {
+				ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(8))).Children(func() {
+					if opts.dot {
+						ui.Column().Style(s.Of(s.Width(8), s.Height(8), s.Radius(999), s.Background(s.Palette.Danger)))
+					}
+					ui.Text(func() string { return fmt.Sprintf("%s %d 项", opts.title, len(rows())) }).
+						Style(dashSectionTitle)
+					ui.Row().Style(s.Of(s.Grow(1)))
+					if opts.cap > 0 {
+						ui.Show(func() bool {
+							return !expanded.Get()[sec] && len(rows()) > opts.cap
+						}, func() {
+							ui.Button("展开全部").Key("more-" + sec).OnClick(func() { setExpanded(sec) })
+						})
+					}
+				})
+				ui.For(func() []dashRow {
+					all := rows()
+					if opts.cap > 0 && !expanded.Get()[sec] && len(all) > opts.cap {
+						return all[:opts.cap]
+					}
+					return all
+				}, func(r dashRow) string { return sec + "|" + r.Key }, func(r dashRow) {
+					rowView(r, opts.mode)
+				})
+			})
+		})
+	}
+
+	heroOf := func(d dashVM) (dashRow, bool) {
+		cands := make([]dashRow, 0, len(d.Urgent)+len(d.Week)+len(d.Later)+len(d.Unknown))
+		cands = append(cands, d.Urgent...)
+		cands = append(cands, d.Week...)
+		cands = append(cands, d.Later...)
+		cands = append(cands, d.Unknown...)
+		var best dashRow
+		found := false
+		for _, r := range cands {
+			if !found || !r.endTime().After(best.endTime()) {
+				best, found = r, true
+			}
+		}
+		return best, found
+	}
+
+	// 平台小标签(动态配色:乐学蓝 / 智慧树绿)
+	platTagOf := func(name func() string) s.Attr {
+		return s.Of(s.FontSize(11), s.Padding(1, 6), s.Radius(6), s.NoWrap(true),
+			s.Background(func() s.Color {
+				if name() == "智慧树" {
+					return s.Hex("#eaf6ee")
+				}
+				return s.Hex("#eef3fb")
+			}),
+			s.TextColor(func() s.Color {
+				if name() == "智慧树" {
+					return s.Hex("#2f7a4d")
+				}
+				return s.Hex("#3a5f9e")
+			}))
+	}
+
+	// ---- 页面骨架 ----
+	pageStyle := s.Of(s.Width(s.Fill), s.Height(s.Fill), s.Background(s.Palette.Background),
+		s.Padding(20, 24, 12, 24), s.Gap(12))
+
+	ui.Column().Style(pageStyle).Children(func() {
+		// 标题行(固定)
+		ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(10))).Children(func() {
+			ui.Column().Style(s.Of(s.Grow(1), s.Gap(2))).Children(func() {
+				ui.Text("延河课堂 DDL").Style(s.Of(s.FontSize(24), s.FontWeight(s.Bold)))
+				ui.Show(func() bool { return finding.Get() != "" }, func() {
+					ui.Text(func() string { return finding.Get() }).Style(s.Of(s.FontSize(12),
+						s.TextColor(s.Palette.Danger), s.LineHeight(1.5)))
+				})
+			})
+			ui.Text(func() string {
+				if refreshing.Get() {
+					return "数据截至 抓取中…"
+				}
+				d := filtered()
+				ts := "—"
+				if d.FetchedAt != "" {
+					if t, err := time.Parse(time.RFC3339, d.FetchedAt); err == nil {
+						ts = dashFmtDate(t.In(TZ))
+					}
+				}
+				return "数据截至 " + ts
+			}).Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted)))
+			ui.Button("设置").Key("settings").OnClick(func() {
+				if be.OpenSettings != nil {
+					go be.OpenSettings()
+				}
+			})
+			ui.Button(func() string {
+				if refreshing.Get() {
+					return "抓取中…"
+				}
+				return "刷新数据"
+			}).Key("refresh").Disabled(refreshing).OnClick(doRefresh)
+			ui.Show(refreshing, func() { ui.Spinner().Style(s.Of(s.Width(18), s.Height(18))) })
+		})
+
+		// 登录失效横幅
+		ui.Show(loginReq, func() {
+			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(10), s.Padding(10, 14), s.Radius(10),
+				s.Background(s.Hex("#fff7e6")), s.BorderWidth(1), s.BorderColor(s.Hex("#f0d7a7")))).Children(func() {
+				ui.Text("登录状态已失效,新数据抓不下来了(本机已存数据不受影响)。").
+					Style(s.Of(s.FontSize(13), s.TextColor(s.Hex("#7a5a12")), s.Grow(1)))
+				ui.Button("重新登录 →").Key("relogin").OnClick(func() {
+					if be.OpenLogin != nil {
+						go be.OpenLogin(true)
+					}
+				})
+			})
+		})
+
+		// 筛选胶囊(固定)
+		ui.Show(func() bool {
+			d := data.Get()
+			return len(dashPlatforms(d)) > 1 || len(dashKinds(d)) > 1 || filterActive()
+		}, func() {
+			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6), s.Wrap(true))).Children(func() {
+				ui.Show(func() bool { return len(dashPlatforms(data.Get())) > 1 }, func() {
+					ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6))).Children(func() {
+						ui.Text("来源").Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted)))
+						dashChip("source-all", "全部",
+							func() bool { return plat.Get() == "all" },
+							func() int { return dashCountRows(data.Get(), "all", kinds.Get()) },
+							func() { plat.Set("all") })
+						ui.For(func() []string { return dashPlatforms(data.Get()) },
+							func(p string) string { return p },
+							func(p string) {
+								pp := p
+								dashChip("source-"+pp, pp,
+									func() bool { return plat.Get() == pp },
+									func() int { return dashCountRows(data.Get(), pp, kinds.Get()) },
+									func() { togglePlat(pp) })
+							})
+					})
+				})
+				ui.Show(func() bool { return len(dashKinds(data.Get())) > 1 }, func() {
+					ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6), s.Wrap(true))).Children(func() {
+						ui.Text("类型").Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted)))
+						dashChip("kind-all", "全部",
+							func() bool { return len(kinds.Get()) == 0 },
+							func() int { return dashCountRows(data.Get(), plat.Get(), nil) },
+							func() { toggleKind("all") })
+						ui.For(func() []string { return dashKinds(data.Get()) },
+							func(k string) string { return k },
+							func(k string) {
+								kk := k
+								dashChip("kind-"+kk, kk,
+									func() bool {
+										for _, x := range kinds.Get() {
+											if x == kk {
+												return true
+											}
+										}
+										return false
+									},
+									func() int { return dashCountRows(data.Get(), plat.Get(), []string{kk}) },
+									func() { toggleKind(kk) })
+							})
+					})
+				})
+				ui.Show(filterActive, func() {
+					ui.Button("清除筛选").Key("clear-filters").OnClick(func() {
+						plat.Set("all")
+						kinds.Set([]string{})
+					})
+				})
+			})
+		})
+
+		// 滚动内容区
+		ui.ScrollView().Style(s.Of(s.Grow(1))).Children(func() {
+			ui.Column().Style(s.Of(s.Gap(14), s.Padding(0, 2, 12, 2))).Children(func() {
+				ui.Show(func() bool { return !data.Get().OK && !refreshing.Get() }, func() {
+					ui.Column().Style(dashCard).Children(func() {
+						ui.Text("无法加载数据,请稍后点[刷新数据]重试。").
+							Style(s.Of(s.FontSize(14), s.TextColor(s.Palette.TextMuted)))
+					})
+				})
+
+				ui.Show(func() bool { return data.Get().OK }, func() {
+					ui.Row().Style(s.Of(s.Align(s.Start), s.Gap(14))).Children(func() {
+						// ===== 主列 =====
+						ui.Column().Style(s.Of(s.Grow(1), s.MinWidth(0), s.Gap(14))).Children(func() {
+							// 1) 筛选导致空
+							ui.Show(func() bool {
+								d := filtered()
+								return d.ItemCnt == 0 && filterActive()
+							}, func() {
+								ui.Column().Style(dashCard).Children(func() {
+									ui.Text("当前筛选下没有任务").Style(s.Of(s.FontSize(18), s.FontWeight(s.Bold)))
+									ui.Text(func() string {
+										var cond []string
+										if p := plat.Get(); p != "all" {
+											cond = append(cond, p)
+										}
+										if ks := kinds.Get(); len(ks) > 0 {
+											cond = append(cond, strings.Join(ks, " / "))
+										}
+										return "筛选条件:" + strings.Join(cond, " · ") + "。换个条件,或点上方「清除筛选」看全部。"
+									}).Style(s.Of(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5)))
+								})
+							}, func() {
+								// 2) 有最近一项 -> hero;没有 -> 全部完成
+								ui.Show(func() bool {
+									_, ok := heroOf(filtered())
+									return ok
+								}, func() {
+									ui.Column().Style(dashCard).Children(func() {
+										ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(18))).Children(func() {
+											ui.Text(func() string {
+												hr, ok := heroOf(filtered())
+												if !ok {
+													return "--:--:--"
+												}
+												return dashFmtLive(hr.endTime().Sub(now.Get()))
+											}).Style(s.Of(s.FontSize(44), s.FontWeight(s.Bold), s.NoWrap(true),
+												s.TextColor(s.Palette.Accent)))
+											ui.Column().Style(s.Of(s.Grow(1), s.MinWidth(0), s.Gap(5))).Children(func() {
+												ui.Link(func() string {
+													hr, _ := heroOf(filtered())
+													return hr.Title
+												}, "").Key("hero-title").OnClick(func() {
+													if hr, ok := heroOf(filtered()); ok {
+														be.OpenURL(hr.URL)
+													}
+												}).Style(s.Of(s.FontSize(18), s.FontWeight(s.Bold), s.SingleLine(true)))
+												ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6))).Children(func() {
+													ui.Show(func() bool {
+														hr, ok := heroOf(filtered())
+														return ok && hr.Platform != ""
+													}, func() {
+														ui.Text(func() string {
+															hr, _ := heroOf(filtered())
+															return hr.Platform
+														}).Style(platTagOf(func() string {
+															hr, _ := heroOf(filtered())
+															return hr.Platform
+														}))
+													})
+													ui.Text(func() string {
+														hr, ok := heroOf(filtered())
+														if !ok {
+															return ""
+														}
+														return hr.Course + " · " + hr.Kind + " · 截止 " + dashFmtDate(hr.endTime())
+													}).Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
+												})
+											})
+											ui.PrimaryButton("去完成").Key("hero-go").OnClick(func() {
+												if hr, ok := heroOf(filtered()); ok {
+													be.OpenURL(hr.URL)
+												}
+											})
+										})
+										ui.Show(func() bool {
+											hr, ok := heroOf(filtered())
+											if !ok {
+												return false
+											}
+											return heroUrgentOthers(filtered(), hr) > 0
+										}, func() {
+											ui.Text(func() string {
+												hr, _ := heroOf(filtered())
+												return fmt.Sprintf("另有 %d 项也在 3 天内截止,见下方列表", heroUrgentOthers(filtered(), hr))
+											}).Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted)))
+										})
+									})
+								}, func() {
+									ui.Column().Style(dashCard).Children(func() {
+										ui.Text("全部任务已完成").Style(s.Of(s.FontSize(20), s.FontWeight(s.Bold)))
+										ui.Text("下次巡检发现新任务会自动出现在这里").
+											Style(s.Of(s.FontSize(13), s.TextColor(s.Palette.TextMuted)))
+									})
+								})
+							})
+
+							// 3) 分组卡片
+							renderSection(secMissed, secOpts{title: "已过期未提交", dot: true},
+								func() []dashRow { return filtered().Missed })
+							renderSection(secUrgent, secOpts{title: "3 天内截止"},
+								func() []dashRow { return filtered().Urgent })
+							renderSection(secWeek, secOpts{title: "7 天内截止"},
+								func() []dashRow { return filtered().Week })
+							renderSection(secLater, secOpts{title: "更远期任务", cap: 6},
+								func() []dashRow { return filtered().Later })
+							renderSection(secUnknown, secOpts{title: "提交状态未知"},
+								func() []dashRow { return filtered().Unknown })
+						})
+
+						// ===== 右轨(已忽略 / 已完成) =====
+						ui.Show(func() bool {
+							d := filtered()
+							return len(d.Ignored)+len(d.Done) > 0
+						}, func() {
+							ui.Column().Style(s.Of(s.Width(340), s.Gap(14))).Children(func() {
+								renderSection(secIgnored, secOpts{title: "已忽略", cap: 6, mode: "ignored"},
+									func() []dashRow { return filtered().Ignored })
+								renderSection(secDone, secOpts{title: "已完成", cap: 6, mode: "done"},
+									func() []dashRow { return filtered().Done })
+							})
+						})
+					})
+				})
+
+				ui.Text("乐学 × 智慧树 · 数据来自平台官方接口 · " + autoText + ",也可随时手动刷新").
+					Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted)))
+			})
+		})
+	})
+}
+
+// heroUrgentOthers 「另有 N 项也在 3 天内截止」里的 N(hero 不在 urgent 里时就是 urgent 全量)。
+func heroUrgentOthers(d dashVM, hero dashRow) int {
+	n := len(d.Urgent)
+	for _, r := range d.Urgent {
+		if r.Key == hero.Key {
+			n--
+			break
+		}
+	}
+	return n
+}
+
+// openNativeDashboardWindow 打开原生 UI 的速查窗口(角色仍是 roleDashboard)。
+func openNativeDashboardWindow() {
+	be := realDashBackend()
+	width, height := defaultWindowSize(1180, 880)
+	w := mygo.NewWindow(mygo.WindowOptions{
+		Title:           appTitle,
+		Width:           width,
+		Height:          height,
+		MinWidth:        860,
+		MinHeight:       560,
+		StateKey:        roleDashboard.stateKey(),
+		BackgroundColor: shellBgColor,
+		Content:         ui.View(func() { dashboardNativeView(be) }),
+	})
+	watchWindow(w, roleDashboard)
+	adoptRole(w, roleDashboard)
+	if w.IsDestroyed() {
+		return
+	}
+	fitOnScreen(w)
+	logger.Printf(">> 已打开速查窗口(原生 UI)")
+}

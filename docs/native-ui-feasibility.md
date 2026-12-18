@@ -197,3 +197,56 @@ ui.Button(label).Style(base, s.When(active, selected))
 - 真实登录流程(`runLogin` 开可见 Edge 等扫码/验证码)未在实机走完整一遍:
   编排由单测覆盖,底层沿用现成 `runLogin`,建议真人用一次真实账号确认;
 - P3 速查页仍是网页(`web/dashboard.html` + `/api/*`);`web/login.html` 暂留作兜底。
+
+## 10. P3 实施记录:速查页已换成原生 UI(三页全量原生)
+
+在 P1/P2 之上把速查页(原 web/dashboard.html + /api/*)也换成了原生视图。
+兜底:`--web-dashboard` / `YANHEK_WEB_DASHBOARD=1` 退回网页版速查页。
+
+**代码**
+- `dashboard_native.go`:dashRow/dashVM、`dashFilter/dashCountRows/dashPlatforms/dashKinds`
+  等纯函数(与网页版筛选/计数口径一一对应)、`dashBackend`、`dashboardNativeView`、
+  `openNativeDashboardWindow`;
+- `htmlmd.go`:把"作业要求原文"的 HTML 转 Markdown(`<p>/<br>/<li>/<strong>/<a>` 保留,
+  `<img>` 转文字链接、`<embed>/<iframe>` 转"在作业页查看"链接,其余标签只留文字),
+  交给 `ui/markdown` 渲染(可选中/复制);
+- `dashboard_native_test.go` + `htmlmd_test.go`:13 + 2 条 `ui.Tester`/单测。
+
+**与网页版的对应关系**
+- 顶部:标题 + 数据截至(刷新中显示"抓取中…")+ 设置 + 刷新数据(轮询 `refreshRunning`) ;
+- 登录失效横幅(红色卡片)+「重新登录 →」开登录窗口;5 分钟对一次状态;
+- 筛选胶囊:来源单选(再点取消)、类型多选、计数口径与网页版一致(来源看当前类型、
+  类型看当前来源)、清除筛选、空态(条件 + 退路);
+- 主卡片:最近一项大号倒计时(每秒 tick)/"另有 N 项…"/"全部任务已完成"/筛选空态;
+- 分组:已过期未提交(红点)/3 天内截止/7 天内截止/更远期任务(默认 6 条 + 展开全部)/
+  提交状态未知;右轨:已忽略(自动忽略不给恢复按钮)/已完成(默认 6 条 + 展开全部);
+- 行:标题链接 + 平台标签 + 课程·类型(+ 无需提交)+ 日期/剩余时间 + 详情(展开 markdown,
+  >800 字截断并提示)/打开 ↗/忽略(已忽略行是恢复);
+- 页脚:数据源说明 + 当前自动巡检设置。
+
+**有意为之的差异**
+- 网页版整行可点;原生版行本身不可点(标题即链接 + 「打开 ↗」按钮),避免按钮嵌在
+  可点行里的冒泡问题;
+- 分组头把"标题 + N 项"合成一段文字;
+- 作业要求里的 `<img>` 不联网加载(转成链接,点开看原图)。
+
+**e2e 踩到并修掉的两个原生 UI 布局坑(都写进 AGENTS 了)**
+1. `s.NoWrap` 只"不折行",**不截断**;单行省略要用 `s.SingleLine(true)`
+   (可把文本挤压到没,省略号由它/MaxLines 触发;`s.Ellipsis` 只是换省略号字符);
+2. `Grow(1)` 的列要加 `s.MinWidth(0)` 才肯收缩,否则长标题按 min-content 撑宽
+   —— 右轨(已忽略/已完成)被整列挤出窗口(测试里体现为"恢复按钮点不到")。
+
+**实测**
+- `go test -short`:新增 15 条(渲染/筛选多选/来源单选与空态/详情展开折叠/忽略与恢复/
+  展开全部/刷新轮询/横幅与设置/打开 URL/空数据/筛选纯函数/格式化/hero 计数/HTML→MD);
+- `go vet ./...`、`mygo vet .` 通过;
+- 真窗口 e2e(`-tags e2e` + `mygo-automation`):`snapshot -i` 列出 `key=settings/refresh/
+  source-*/kind-*/detail-*/ignore-*/title-*`;`press key=source-乐学` 后 diff
+  `已完成 71 项 → 48 项`;`press key=detail-22532#1309` 展开出 markdown 正文;截图确认
+  双列布局、右轨不重叠、选中 chip 悬停配色正确;
+- exe(v0.10.2 + P1/P2/P3)18.4 MiB。
+
+**待办(收尾 P4)**
+- 真人确认滚动手感与观感;删除 `web/` 三页与 `server.go` 的页面/协议层
+  (`--web-*` 兜底保留到下一版或直接删,由发布决定);
+- 详情里的远程图片仍不内联显示(链接替代)。

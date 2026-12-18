@@ -20,6 +20,8 @@ yanhektddl-mon/
 ├─ shell.go / tray.go    # 桌面外壳:窗口/托盘/单实例/关闭行为(mygo)
 ├─ settings_native.go    # 设置窗口的原生 UI 版(mygo/ui);--web-settings 退回网页版
 ├─ login_native.go       # 登录向导的原生 UI 版(mygo/ui);--web-login 退回网页版
+├─ dashboard_native.go   # 速查页的原生 UI 版(mygo/ui);--web-dashboard 退回网页版
+├─ htmlmd.go             # 作业要求 HTML → Markdown(给 ui/markdown 渲染)
 ├─ automation_e2e.go     # 仅 -tags e2e 构建时链接 mygo automation 插件
 ├─ login.go              # 首次登录向导
 ├─ autologin.go          # 自动登录(默认开,填了凭据才生效):乐学填统一身份认证表单
@@ -56,7 +58,8 @@ go build -trimpath -ldflags "-s -w -X main.version=<版本>" -o build/yanhektddl
 ./build/yanhektddl.exe --settings      # 桌面模式,直接开(原生)设置窗口
 ./build/yanhektddl.exe --settings --web-settings   # 设置窗口退回网页版(试点期兜底)
 ./build/yanhektddl.exe --web-login                  # 登录向导退回网页版(首次运行空目录可测)
-go test -short -run "TestSettingsNative|TestLoginNative|TestRoleOfURL|TestNavDecision" -v .   # 无窗口 UI/窗口逻辑测试
+./build/yanhektddl.exe --web-dashboard              # 速查页退回网页版
+go test -short -run "TestSettingsNative|TestLoginNative|TestDash|TestHTMLToMarkdown|TestRoleOfURL|TestNavDecision" -v .   # 无窗口 UI/窗口逻辑测试
 Get-Content server.log -Tail 20         # 服务是否存活/窗口与托盘日志
 .\yanhektddl.exe --quit                # 通知运行中的实例退出(走 mygo 单实例通道,无端口)
 ./installer/build-installer.ps1        # 产出 dist/yanhektddl-setup-<版本>.exe
@@ -82,9 +85,14 @@ Get-Content server.log -Tail 20         # 服务是否存活/窗口与托盘日�
 - 程序自己关窗口用 `dismissWindow`(`Destroy`),不要用 `Close`:后者会走
   `OnClose`,在"留在托盘"模式下会被拦成 `Hide`,窗口关不掉、角色表也清不干净。
   细节与实机验证见 `docs/window-dedupe-fix.md`。
-- 设置窗口与登录向导已是**原生 UI**(`settings_native.go` / `login_native.go`,`mygo/ui`),
-  速查页仍是网页。窗口角色:`roleDashboard`(速查) / `roleSettings`(设置) / `roleLogin`(登录),
-  同类窗口唯一;还没有快照时 `openWindow()` 会转去开登录窗口。
+- 三个窗口(速查 `dashboard_native.go` / 设置 `settings_native.go` / 登录 `login_native.go`)
+  都已是**原生 UI**(`mygo/ui`);网页版保留 `--web-dashboard` / `--web-settings` /
+  `--web-login` 三个兜底开关(对应环境变量 `YANHEK_WEB_*` =1)。
+  窗口角色:`roleDashboard` / `roleSettings` / `roleLogin`,同类窗口唯一;
+  还没有快照时 `openWindow()` 会转去开登录窗口。
+- 原生 UI 布局两个坑:`s.NoWrap` 只不折行不截断,单行省略要用 `s.SingleLine(true)`;
+  `Grow(1)` 的列要加 `s.MinWidth(0)` 才会收缩(否则长标题把整列撑出窗口)。
+  自定义底色的按钮必须成对声明 `s.Hover/s.Pressed` 的 Background+TextColor(见 §8 文档)。
   原生视图的约定:交互元素带稳定 `Key`(给无障碍/automation/e2e);长任务走 goroutine +
   `ctx.Post` 回主线程,别阻塞按钮回调;视图测试用 `ui.NewTester`(`settings_native_test.go`
   用 fake backend,不碰磁盘不起浏览器);改完跑 `build/spike-native/bin/mygo.exe vet .`

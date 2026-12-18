@@ -25,6 +25,9 @@ var webSettingsFlag bool
 // webLoginFlag 由 --web-login 置位:登录向导退回网页版(试点期兜底)。
 var webLoginFlag bool
 
+// webDashboardFlag 由 --web-dashboard 置位:速查页退回网页版(试点期兜底)。
+var webDashboardFlag bool
+
 // preprocessArgs 把裸的 --from-json 补成 --from-json=(即“使用默认快照路径”),
 // 以保持与旧版 `--from-json [路径]` 兼容。
 func preprocessArgs(args []string) []string {
@@ -67,6 +70,7 @@ func main() {
 	settingsFlag := flag.Bool("settings", false, "桌面模式下直接打开设置窗口")
 	webSettings := flag.Bool("web-settings", false, "设置窗口用原来的网页版(试点期兜底)")
 	webLogin := flag.Bool("web-login", false, "登录向导用原来的网页版(试点期兜底)")
+	webDashboard := flag.Bool("web-dashboard", false, "速查页用原来的网页版(试点期兜底)")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "乐学 DDL 监控(无参数 = 桌面模式:托盘常驻 + 速查窗口)")
 		flag.PrintDefaults()
@@ -154,6 +158,7 @@ func main() {
 	initFileLog()
 	webSettingsFlag = *webSettings
 	webLoginFlag = *webLogin
+	webDashboardFlag = *webDashboard
 	openOnStart := roleDashboard
 	if *settingsFlag {
 		openOnStart = roleSettings
