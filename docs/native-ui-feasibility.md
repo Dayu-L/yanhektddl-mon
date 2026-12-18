@@ -137,3 +137,23 @@
 **待办**
 - 矮窗口下"关闭窗口时"卡片需滚动才能看到,滚动手感待真人确认;
 - P2 登录向导、P3 速查页未做;`web/settings.html` 先保留(--web-settings 兜底)。
+
+**给 P3(速查页)的坑:状态样式是按属性合并的**
+
+`ui.Button` 自带 `s.Hover(s.Background(s.Palette.SurfaceHover))`,它**只覆盖背景**,
+不会替你重选文字颜色。所以凡是自己改了底色的按钮(例如选中的筛选 chip:深底浅字),
+必须把 hover/pressed 的背景与文字**成对**声明,否则悬停时变成"浅灰底 + 浅色字":
+
+```go
+selected := s.Of(
+    s.Background(s.Palette.Text), s.TextColor(s.Palette.Background),
+    s.Hover(s.Background(s.Palette.Text), s.TextColor(s.Palette.Background)),
+    s.Pressed(s.Background(s.Palette.Text), s.TextColor(s.Palette.Background)),
+)
+ui.Button(label).Style(base, s.When(active, selected))
+```
+
+回归姿势:`mygo-automation pointer move "key=source-全部"` + `screenshot`,
+或 `ui.Tester.Hover("全部")`。设置窗口里的按钮全是默认 `Button` / `PrimaryButton`
+(它们的 hover 配色自带成对,不会出这个问题);spike 的筛选 chip 已按上面改好并截图确认
+(选中 chip 悬停仍为深底浅字,未选中悬停为浅灰底黑字)。
