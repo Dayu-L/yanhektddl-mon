@@ -157,3 +157,43 @@ ui.Button(label).Style(base, s.When(active, selected))
 或 `ui.Tester.Hover("全部")`。设置窗口里的按钮全是默认 `Button` / `PrimaryButton`
 (它们的 hover 配色自带成对,不会出这个问题);spike 的筛选 chip 已按上面改好并截图确认
 (选中 chip 悬停仍为深底浅字,未选中悬停为浅灰底黑字)。
+
+## 9. P2 实施记录:登录向导已换成原生 UI
+
+在 P1 之上把登录向导(原 web/login.html)也换成了原生视图;速查页仍是网页。
+
+**代码**
+- `login_native.go`:`loginBackend` + `loginNativeView` + `openLoginWindow(fromBanner)`;
+  兜底 `--web-login` / `YANHEK_WEB_LOGIN=1` 退回网页版登录页;
+- `login.go`:拆出 `startLogin()`(同步标记 running 后异步跑 `runLoginBody()`),
+  轮询方不会把"启动瞬间"误判成失败;
+- `login_native_test.go`:9 条 `ui.Tester` 测试(渲染 / 横幅副标题 / 已保存凭据提示 /
+  成功流程 / 带凭据流程 / 只填一项 / 保存失败 / 登录失败重试 / 设置入口)。
+
+**结构**
+- 学号密码保存规则(`realSaveLoginCreds`):两项都填 = 存并启用自动登录;两项都空 =
+  沿用已保存凭据;只填密码且有已保存学号 = 用已保存学号补全;预填学号+密码留空 =
+  沿用;其余只填一项 = 提示后按网页登录走;
+- 轮询 `loginSnapshot()`(1.5 s):running -> "正在等待登录…"/"正在用保存的账号自动登录…";
+  done -> "✓ 登录成功!已抓取到 N 门课程、M 项任务。" + 按钮「打开速查窗口 →」
+  (打开/前置速查窗口并 `Page().Reload()` 已有速查页,让新数据立刻出现);
+  失败 -> 原因 + 常见排查提示 + 按钮「重试」;
+- 窗口角色新增 `roleLogin`(角色表/去重/关闭行为/托盘与另两类一致);
+  `openWindow()` 在没有快照时改为打开登录窗口;`runShell` 首次运行直接进登录窗口
+  (不再先开速查页再被服务端 303 到 /login);
+- 站内 `/login` 链接(速查页横幅「重新登录 →」等)一律开独立登录窗口、不把当前窗口
+  换页;带 `from=banner` 时副标题改为"登录状态已失效…";
+- 设置页登录状态卡新增「重新登录…」按钮 -> 打开登录窗口(补上 P1 时缺的入口)。
+
+**实测**
+- `go test -short -run "TestLoginNative|TestSettingsNative"` 全过;`mygo vet .` 通过;
+- 真窗口 e2e(`-tags e2e` + `mygo-automation`):空目录首次运行直接是原生登录窗口
+  (`snapshot -i` 列出 `key=settings / sid / pwd / start`,截图与网页版观感一致);
+  点 `key=settings` 打开原生设置窗口;已有快照时速查页点「重新登录 →」打开原生登录窗口
+  (速查页留在原地);`--web-login` 退回网页登录页(`url=mygo://localhost/login`);
+- 全量 `go test -short .` 通过。
+
+**待办**
+- 真实登录流程(`runLogin` 开可见 Edge 等扫码/验证码)未在实机走完整一遍:
+  编排由单测覆盖,底层沿用现成 `runLogin`,建议真人用一次真实账号确认;
+- P3 速查页仍是网页(`web/dashboard.html` + `/api/*`);`web/login.html` 暂留作兜底。

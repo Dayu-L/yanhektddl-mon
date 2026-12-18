@@ -12,16 +12,17 @@ import (
 type fakeSettingsBackend struct {
 	mu sync.Mutex
 
-	view        SettingsView
-	login       loginVM
-	saveErr     error
-	testMsg     string
-	saved       []settingsForm
-	saveViews   []SettingsView
-	testForms   []settingsForm
-	checkCalls  int
-	sourceCalls []string
-	backCalls   int
+	view         SettingsView
+	login        loginVM
+	saveErr      error
+	testMsg      string
+	saved        []settingsForm
+	saveViews    []SettingsView
+	testForms    []settingsForm
+	checkCalls   int
+	sourceCalls  []string
+	backCalls    int
+	reloginCalls int
 }
 
 func (f *fakeSettingsBackend) backend() *settingsBackend {
@@ -75,6 +76,11 @@ func (f *fakeSettingsBackend) backend() *settingsBackend {
 		OnBack: func() {
 			f.mu.Lock()
 			f.backCalls++
+			f.mu.Unlock()
+		},
+		OnRelogin: func() {
+			f.mu.Lock()
+			f.reloginCalls++
 			f.mu.Unlock()
 		},
 	}
@@ -314,5 +320,19 @@ func TestSettingsNativeViewBack(t *testing.T) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		return f.backCalls == 1
+	})
+}
+
+// 登录状态卡里的「重新登录…」:打开登录向导窗口(由调用方编排)。
+func TestSettingsNativeViewRelogin(t *testing.T) {
+	f := sampleFake()
+	tt := newSettingsTester(t, f)
+	if err := tt.Click("重新登录…"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, tt, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.reloginCalls == 1
 	})
 }

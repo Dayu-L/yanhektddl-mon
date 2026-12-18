@@ -46,6 +46,7 @@ const (
 	roleNone      winRole = iota
 	roleDashboard         // 速查页 "/"
 	roleSettings          // 设置页 "/settings"
+	roleLogin             // 登录向导 "/login"
 )
 
 // String 用作日志里的窗口叫法与托盘文案。
@@ -55,14 +56,19 @@ func (r winRole) String() string {
 		return "速查"
 	case roleSettings:
 		return "设置"
+	case roleLogin:
+		return "登录"
 	}
 	return "未知"
 }
 
 // stateKey 是窗口状态(位置/大小)的键,与角色一一对应。
 func (r winRole) stateKey() string {
-	if r == roleSettings {
+	switch r {
+	case roleSettings:
 		return "settings"
+	case roleLogin:
+		return "login"
 	}
 	return "dashboard"
 }
@@ -80,6 +86,7 @@ var (
 	winMu        sync.Mutex
 	dashboardWin *mygo.Window
 	settingsWin  *mygo.Window
+	loginWin     *mygo.Window
 
 	// quitting 在 App.OnBeforeQuit 里置真:此后 OnClose 不再把关闭拦成「隐藏」,
 	// 否则托盘退出会被“关闭到托盘”抵消,进程反而关不掉。
@@ -153,9 +160,15 @@ func runShell(openOnStart winRole) error {
 		startTray()
 		// 首次运行还没有数据 -> 页面自动落到 /login 登录向导页,
 		// 由用户点[开始登录]再进入可见浏览器流程(不自动弹窗,避免吓到新手)
-		if openOnStart == roleSettings {
+		switch {
+		case openOnStart == roleSettings:
 			openSettingsWindow()
-		} else {
+		case openOnStart == roleLogin:
+			openLoginWindow(false)
+		case !hasSnapshotData():
+			// 首次运行还没有数据:直接进登录向导(不再先开速查页再被重定向)
+			openLoginWindow(false)
+		default:
 			openWindow()
 		}
 		logger.Printf(">> 延河课堂 DDL 已启动(WebView2 外壳 + 系统托盘)")
@@ -173,6 +186,12 @@ func openWindow() {
 	if w := windowFor(roleDashboard); w != nil {
 		focusWindow(w)
 		logger.Printf(">> 速查窗口已存在,已切换到前台")
+		return
+	}
+	// 首次运行还没有快照:打开速查页只会被服务端重定向到 /login,
+	// 不如直接把登录向导叫出来(托盘「打开窗口」/ 设置页「返回」都会走这里)
+	if !hasSnapshotData() {
+		openLoginWindow(false)
 		return
 	}
 	width, height := defaultWindowSize(1180, 880) // 不小到挤,也不大到出屏
@@ -260,20 +279,24 @@ func keepAppNavigation(w *mygo.Window) {
 		}
 		cur := roleOfURL(page.URL())
 		target := roleOfURL(e.URL)
-		// 设置永远是独立窗口:速查/登录页上的「设置」链接 -> 打开或前置设置窗口,
-		// 不把当前窗口换成设置页。网页版设置窗口自己在 /login 时点「设置」除外
-		// (那时 settingsWin 就是它自己,放行让它回到 /settings)。
-		if target == roleSettings {
-			if sw := windowFor(roleSettings); sw == w {
-				// 设置窗口自己 -> 放行
+		// 设置/登录永远是独立窗口:站内页上的「设置」「重新登录」链接 ->
+		// 打开或前置对应窗口,不把当前窗口换页。对应窗口自己(网页版兜底时
+		// 它在 /login 上点「设置」)放行。
+		if target == roleSettings || target == roleLogin {
+			role := target
+			if cur2 := windowFor(role); cur2 == w {
+				// 对应窗口自己 -> 放行
 			} else {
 				e.PreventDefault()
+				url := e.URL
 				go func() {
-					if sw != nil {
-						logger.Printf(">> 已打开设置窗口,改为前置它")
-						focusWindow(sw)
-					} else {
+					if cur2 != nil {
+						logger.Printf(">> 已打开%s窗口,改为前置它", role)
+						focusWindow(cur2)
+					} else if role == roleSettings {
 						openSettingsWindow()
+					} else {
+						openLoginWindow(strings.Contains(url, "from=banner"))
 					}
 				}()
 				return
@@ -381,11 +404,7 @@ func defaultWindowSize(width, height int) (int, int) {
 
 // ---------------- 窗口角色表 ----------------
 
-// roleOfURL 判定 URL 属于哪一类页面。
-//
-// 只认应用自己的两页:设置页 = /settings;"/" 才是速查页。
-// /login 是速查窗口里的临时状态(登录向导),不参与去重 —— 否则点「重新登录」
-// 会被当成换页,把正在用的窗口关掉。
+// roleOfURL 判定 URL 属于哪一类页面:设置 /settings、速查 /、登录 /login。
 func roleOfURL(raw string) winRole {
 	path, ok := appPath(raw)
 	if !ok {
@@ -394,6 +413,8 @@ func roleOfURL(raw string) winRole {
 	switch path {
 	case "/settings":
 		return roleSettings
+	case "/login":
+		return roleLogin
 	case "/":
 		return roleDashboard
 	}
@@ -456,8 +477,8 @@ func navDecision(cur, target winRole, other bool) navAction {
 		// 让这个窗口变成目标页,重复窗口由 adoptRole 收掉 —— 此时保留
 		// "用户正在看的这个"比把他眼前的窗口关掉更好。
 		return navAllow
-	case roleSettings:
-		// 设置页点「返回」:回到已有的速查窗口,本窗口关掉
+	case roleSettings, roleLogin:
+		// 设置页点「返回」/ 网页登录页登录成功后跳回 /:回到已有的速查窗口,本窗口关掉
 		return navDismissCurrent
 	default:
 		// 速查页点「设置」:把已有的设置窗口前置,速查窗口不动
@@ -472,21 +493,31 @@ func windowFor(role winRole) *mygo.Window {
 	return liveLocked(role)
 }
 
+// roleFieldLocked 返回该角色对应的窗口字段地址;调用方已持锁。
+func roleFieldLocked(role winRole) **mygo.Window {
+	switch role {
+	case roleDashboard:
+		return &dashboardWin
+	case roleSettings:
+		return &settingsWin
+	case roleLogin:
+		return &loginWin
+	}
+	return nil
+}
+
 // liveLocked 同 windowFor,但调用方已持锁。
 func liveLocked(role winRole) *mygo.Window {
-	w := dashboardWin
-	if role == roleSettings {
-		w = settingsWin
+	p := roleFieldLocked(role)
+	if p == nil {
+		return nil
 	}
+	w := *p
 	if w == nil {
 		return nil
 	}
 	if w.IsDestroyed() {
-		if role == roleSettings {
-			settingsWin = nil
-		} else {
-			dashboardWin = nil
-		}
+		*p = nil
 		return nil
 	}
 	return w
@@ -505,16 +536,13 @@ func windowForOther(role winRole, self *mygo.Window) *mygo.Window {
 
 // setRoleLocked 给窗口登记角色;一个窗口只能占一个角色,换页时把旧角色摘掉。
 func setRoleLocked(role winRole, w *mygo.Window) {
-	if role != roleSettings && settingsWin == w {
-		settingsWin = nil
+	for _, other := range []winRole{roleDashboard, roleSettings, roleLogin} {
+		if p := roleFieldLocked(other); p != nil && *p == w {
+			*p = nil
+		}
 	}
-	if role != roleDashboard && dashboardWin == w {
-		dashboardWin = nil
-	}
-	if role == roleSettings {
-		settingsWin = w
-	} else {
-		dashboardWin = w
+	if p := roleFieldLocked(role); p != nil {
+		*p = w
 	}
 }
 
@@ -522,11 +550,10 @@ func setRoleLocked(role winRole, w *mygo.Window) {
 func clearWindow(w *mygo.Window) {
 	winMu.Lock()
 	defer winMu.Unlock()
-	if dashboardWin == w {
-		dashboardWin = nil
-	}
-	if settingsWin == w {
-		settingsWin = nil
+	for _, role := range []winRole{roleDashboard, roleSettings, roleLogin} {
+		if p := roleFieldLocked(role); p != nil && *p == w {
+			*p = nil
+		}
 	}
 }
 
@@ -608,12 +635,18 @@ func watchWindow(w *mygo.Window, role winRole) {
 func hasLiveWindows() bool {
 	winMu.Lock()
 	defer winMu.Unlock()
-	for _, w := range []*mygo.Window{dashboardWin, settingsWin} {
-		if w != nil && !w.IsDestroyed() {
+	for _, role := range []winRole{roleDashboard, roleSettings, roleLogin} {
+		if liveLocked(role) != nil {
 			return true
 		}
 	}
 	return false
+}
+
+// hasSnapshotData 是否已有抓取快照(没有就是首次运行,该进登录向导)。
+func hasSnapshotData() bool {
+	_, err := loadSnapshot()
+	return err == nil
 }
 
 // quitApp 统一的退出入口(托盘退出 / --quit / 关闭窗口按设置退出)。

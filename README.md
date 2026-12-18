@@ -134,6 +134,7 @@
 | `--quit` | 通知运行中的桌面服务退出(脚本/排障用) |
 | `--settings` | 桌面模式下直接打开设置窗口(可做成开始菜单快捷方式) |
 | `--web-settings` | 设置窗口改用原网页版(试点期排障用,等价环境变量 `YANHEK_WEB_SETTINGS=1`) |
+| `--web-login` | 登录向导改用原网页版(试点期排障用,等价环境变量 `YANHEK_WEB_LOGIN=1`) |
 
 ## 常见问题
 
@@ -240,6 +241,7 @@ yanhektddl-mon/
 ├─ shell.go                # 桌面外壳:窗口/托盘/单实例/关闭行为(mygo)
 ├─ tray.go                 # 托盘图标与菜单
 ├─ settings_native.go      # 设置窗口的原生 UI 版(--web-settings 可退回网页版)
+├─ login_native.go         # 登录向导的原生 UI 版(--web-login 可退回网页版)
 ├─ settings.go             # 设置读写(自动检测/关闭行为/自动登录)与计划任务同步
 ├─ autologin.go            # 自动登录:headless 浏览器里填统一身份认证表单(默认开,填了凭据才生效)
 ├─ autologin_state.go      # 自动登录被拒后的落盘退避(30 分钟 → 2/6 小时 → 一天一次)

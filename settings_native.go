@@ -74,6 +74,7 @@ type settingsBackend struct {
 	StartCheck       func() (loginVM, error)
 	StartSourceLogin func(key string) (loginVM, error)
 	OnBack           func()
+	OnRelogin        func() // 「重新登录…」:打开登录向导窗口
 }
 
 // settingsBrowserEnabled 设置窗口是否还是网页版(试点期兜底)。
@@ -237,6 +238,7 @@ func realSettingsBackend() *settingsBackend {
 			}
 			return vm, nil
 		},
+		OnRelogin: func() { openLoginWindow(false) },
 	}
 }
 
@@ -441,6 +443,13 @@ func settingsNativeView(be *settingsBackend) {
 					ui.Show(func() bool { return login.Get().Checking }, func() {
 						ui.Spinner().Style(s.Of(s.Width(18), s.Height(18)))
 					})
+					ui.Show(func() bool { return be.OnRelogin != nil }, func() {
+						ui.Button("重新登录…").Key("relogin").OnClick(func() {
+							if be.OnRelogin != nil {
+								go be.OnRelogin()
+							}
+						})
+					})
 					ui.Button(func() string {
 						if login.Get().Checking {
 							return "检查中…"
@@ -555,7 +564,7 @@ func settingsNativeView(be *settingsBackend) {
 				ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(12))).Children(func() {
 					ui.Column().Style(s.Of(s.Grow(1), s.Gap(4))).Children(func() {
 						ui.Text("自动登录(推荐)").Style(stNativeLabel)
-						ui.Text("会话失效时用保存的学号密码自动完成统一身份认证,不用再弹窗等你点。"+
+						ui.Text("会话失效时用保存的学号密码自动完成统一身份认证,不用再弹窗等你点。" +
 							"填了学号密码才生效;遇到图形验证码或二次验证会停下,把窗口交给你。").Style(stNativeHint)
 					})
 					ui.Switch(autoLogin, "").Label("自动登录开关").Key("switch-autologin")

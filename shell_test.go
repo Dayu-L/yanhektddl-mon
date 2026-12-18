@@ -58,8 +58,8 @@ func TestRoleOfURL(t *testing.T) {
 		{"mygo://localhost/settings", roleSettings},
 		{"mygo://localhost/settings/", roleSettings},
 		{"http://mygo.localhost/settings?tab=1", roleSettings},
-		{"mygo://localhost/login?from=settings", roleNone},
-		{"http://mygo.localhost/login", roleNone},
+		{"mygo://localhost/login?from=settings", roleLogin},
+		{"http://mygo.localhost/login", roleLogin},
 		{"https://zy-eclass.bit.edu.cn/user/index", roleNone},
 		{"about:blank", roleNone},
 		{"", roleNone},
@@ -87,8 +87,8 @@ func TestNavDecision(t *testing.T) {
 		{"速查→设置,没有设置窗口", roleDashboard, roleSettings, false, navAllow},
 		{"同页跳转(锚点/参数)", roleSettings, roleSettings, true, navAllow},
 		{"登录页不算站内角色", roleSettings, roleNone, true, navAllow},
-		{"登录页跳回速查(有速查窗口):放行,交给 adoptRole 去重", roleNone, roleDashboard, true, navAllow},
-		{"登录页跳回设置(有设置窗口):放行,交给 adoptRole 去重", roleNone, roleSettings, true, navAllow},
+		{"登录页跳回速查(没有速查窗口):放行,窗口变成速查", roleLogin, roleDashboard, false, navAllow},
+		{"登录页跳回速查(有速查窗口):网页兜底时关掉登录窗口回到速查", roleLogin, roleDashboard, true, navDismissCurrent},
 		{"窗口刚建好(about:blank)", roleNone, roleSettings, false, navAllow},
 	}
 	for _, c := range cases {
