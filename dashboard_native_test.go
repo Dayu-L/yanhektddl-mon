@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/egoist/mygo/ui"
+	"github.com/egoist/mygo/ui/golden"
 )
 
 var dashTestNow = time.Date(2026, 12, 18, 12, 0, 0, 0, TZ)
@@ -558,4 +559,16 @@ func TestHeroUrgentOthers(t *testing.T) {
 	if n := heroUrgentOthers(d, other); n != 2 {
 		t.Errorf("hero 不在 urgent 里时应有 2 项,得到 %d", n)
 	}
+}
+
+// 像素回归:标题配色/间距/布局这类"看着才出来"的退步,靠文本断言抓不到。
+// 固定样例数据 + 固定虚拟时钟 ⇒ 同机同字体下连跑两次结果一致。
+// 基准依赖平台字体:换机器/改字体后用 MYGO_UPDATE_GOLDEN=1 重新生成
+// (失败时会在同名 .got.png 留一张带差异的图,直接看它)。
+func TestDashNativeGolden(t *testing.T) {
+	f := newFakeDash()
+	tt := ui.NewTesterWith(func() { dashboardNativeView(f.backend()) }, 1000, 820,
+		ui.TesterOptions{Now: dashTestNow})
+	defer tt.Close()
+	golden.Match(t, tt, "testdata/dashboard.png")
 }

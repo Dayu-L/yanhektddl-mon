@@ -60,6 +60,8 @@ go build -trimpath -ldflags "-s -w -X main.version=<版本>" -o build/yanhektddl
 ./build/yanhektddl.exe --web-login                  # 登录向导退回网页版(首次运行空目录可测)
 ./build/yanhektddl.exe --web-dashboard              # 速查页退回网页版
 go test -short -run "TestSettingsNative|TestLoginNative|TestDash|TestHTMLToMarkdown|TestRoleOfURL|TestNavDecision" -v .   # 无窗口 UI/窗口逻辑测试
+go test -run TestDashNativeGolden .                     # 速查页像素回归(基准 testdata/dashboard.png)
+MYGO_UPDATE_GOLDEN=1 go test -run TestDashNativeGolden .   # 改样式/换字体后重生成基准(失败会留 .got.png)
 Get-Content server.log -Tail 20         # 服务是否存活/窗口与托盘日志
 .\yanhektddl.exe --quit                # 通知运行中的实例退出(走 mygo 单实例通道,无端口)
 ./installer/build-installer.ps1        # 产出 dist/yanhektddl-setup-<版本>.exe

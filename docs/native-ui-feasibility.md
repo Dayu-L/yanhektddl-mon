@@ -226,6 +226,10 @@ ui.Button(label).Style(base, s.When(active, selected))
 - 标题配色对齐网页版 `.r-title` / `.hero-title`:正文色(黑),弱化行(已完成/已忽略)
   用 muted + 字重 400;`ui.Link` 默认是强调色(蓝),要显式 `s.TextColor(Palette.Text)`
   并给 `s.Hover(s.TextColor(...))`(保留 Link 自带的 hover 下划线)。
+- 像素回归:`TestDashNativeGolden`(`testdata/dashboard.png`,固定样例数据 + 固定虚拟时钟,
+  1000×820,~90 KB);`MYGO_UPDATE_GOLDEN=1 go test -run TestDashNativeGolden .` 更新基准,
+  失败时写 `dashboard.got.png`。实测把标题改回强调色 → 2578/820000 像素不同即失败。
+  基准依赖平台字体,换机器/改字体后需重新生成;同机连跑两次一致。
 
 **有意为之的差异**
 - 网页版整行可点;原生版行本身不可点(标题即链接 + 「打开 ↗」按钮),避免按钮嵌在
