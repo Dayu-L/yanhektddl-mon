@@ -17,7 +17,9 @@ yanhektddl-mon/
 ├─ normalize.go          # 数据归一:三路来源的 end/id/kind/status/url 抹平成同一套
 ├─ report.go / types.go  # 数据模型、临期分组规则、Markdown/CSV 报告
 ├─ server.go             # 页面与 /api/* 路由(经 mygo 自定义协议 mygo:// 提供,不开端口)
-├─ shell.go / tray.go    # 桌面外壳:窗口/托盘/单实例/关闭行为(mygo);登录向导
+├─ shell.go / tray.go    # 桌面外壳:窗口/托盘/单实例/关闭行为(mygo)
+├─ settings_native.go    # 设置窗口的原生 UI 版(mygo/ui);--web-settings 退回网页版
+├─ automation_e2e.go     # 仅 -tags e2e 构建时链接 mygo automation 插件
 ├─ login.go              # 首次登录向导
 ├─ autologin.go          # 自动登录(默认开,填了凭据才生效):乐学填统一身份认证表单
 ├─ autologin_state.go    # 自动登录被拒后的落盘退避
@@ -50,7 +52,9 @@ go build -trimpath -ldflags "-s -w -X main.version=<版本>" -o build/yanhektddl
 ./yanhektddl.exe --fetch --visible    # 可见浏览器窗口,排查登录/抓取问题
 ./yanhektddl.exe --from-json           # 不联网,用 ddl_data.json 离线复算报告
 ./yanhektddl.exe                       # 桌面模式;异常看同目录 server.log
-./build/yanhektddl.exe --settings      # 桌面模式,直接开设置窗口(验证第二个窗口)
+./build/yanhektddl.exe --settings      # 桌面模式,直接开(原生)设置窗口
+./build/yanhektddl.exe --settings --web-settings   # 设置窗口退回网页版(试点期兜底)
+go test -short -run "TestSettingsNative|TestRoleOfURL|TestNavDecision" -v .   # 无窗口 UI/窗口逻辑测试
 Get-Content server.log -Tail 20         # 服务是否存活/窗口与托盘日志
 .\yanhektddl.exe --quit                # 通知运行中的实例退出(走 mygo 单实例通道,无端口)
 ./installer/build-installer.ps1        # 产出 dist/yanhektddl-setup-<版本>.exe
@@ -75,7 +79,13 @@ Get-Content server.log -Tail 20         # 服务是否存活/窗口与托盘日�
   同类页面只能有一个窗口;`/login` 是临时页,不参与去重。
 - 程序自己关窗口用 `dismissWindow`(`Destroy`),不要用 `Close`:后者会走
   `OnClose`,在"留在托盘"模式下会被拦成 `Hide`,窗口关不掉、角色表也清不干净。
-  细节与实机验证见 `docs/window-dedupe-fix.md`。日志里出现 "[智慧树] 未登录或会话失效" 说明该数据源没登记:`--fetch --visible` 或登录向导会依次给乐学(必需)→智慧树(可选)两次登录机会,已登录的会自动跳过提示;不登录只是少一个数据源。
+  细节与实机验证见 `docs/window-dedupe-fix.md`。
+- 设置窗口已是**原生 UI**(`settings_native.go`,`mygo/ui`),速查页与登录页仍是网页。
+  原生视图的约定:交互元素带稳定 `Key`(给无障碍/automation/e2e);长任务走 goroutine +
+  `ctx.Post` 回主线程,别阻塞按钮回调;视图测试用 `ui.NewTester`(`settings_native_test.go`
+  用 fake backend,不碰磁盘不起浏览器);改完跑 `build/spike-native/bin/mygo.exe vet .`
+  (本机工具,未入库)与 `-tags e2e` 的 automation 真窗口检查。评估与 P1 记录见
+  `docs/native-ui-feasibility.md`。日志里出现 "[智慧树] 未登录或会话失效" 说明该数据源没登记:`--fetch --visible` 或登录向导会依次给乐学(必需)→智慧树(可选)两次登录机会,已登录的会自动跳过提示;不登录只是少一个数据源。
 
 ## Git 操作规范
 

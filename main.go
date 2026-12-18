@@ -19,6 +19,9 @@ var dashboardHTML string
 // 官方构建经 -ldflags "-X main.version=<版本>" 注入
 var version = "0.10.2"
 
+// webSettingsFlag 由 --web-settings 置位:设置窗口退回网页版(试点期兜底)。
+var webSettingsFlag bool
+
 // preprocessArgs 把裸的 --from-json 补成 --from-json=(即“使用默认快照路径”),
 // 以保持与旧版 `--from-json [路径]` 兼容。
 func preprocessArgs(args []string) []string {
@@ -59,6 +62,7 @@ func main() {
 	showVersion := flag.Bool("version", false, "显示版本号")
 	quitFlag := flag.Bool("quit", false, "通知运行中的桌面服务退出")
 	settingsFlag := flag.Bool("settings", false, "桌面模式下直接打开设置窗口")
+	webSettings := flag.Bool("web-settings", false, "设置窗口用原来的网页版(试点期兜底)")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "乐学 DDL 监控(无参数 = 桌面模式:托盘常驻 + 速查窗口)")
 		flag.PrintDefaults()
@@ -144,6 +148,7 @@ func main() {
 	// ---- 桌面模式(双击 exe) ----
 	freeConsole()
 	initFileLog()
+	webSettingsFlag = *webSettings
 	openOnStart := roleDashboard
 	if *settingsFlag {
 		openOnStart = roleSettings

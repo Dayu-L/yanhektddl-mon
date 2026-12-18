@@ -98,3 +98,42 @@
 3. 混合窗口被官方支持,每个阶段都能独立发布,**不需要大爆炸重写**;
 4. 目标形态:整程序不再依赖 WebView2 运行时(Win10 用户不再被卡),且 UI 有
    无窗口自动化测试;若详情保真必须,则只在详情那一块保留 `ui.WebView`。
+
+## 8. P1 实施记录:设置窗口已换成原生 UI(0.10.x)
+
+已落地(mygo v1.0.0-beta.14),速查页与登录向导仍是 WebView 页面。
+
+**代码**
+- `settings_native.go`:视图 `settingsNativeView` + 后端适配 `settingsBackend` +
+  `openNativeSettingsWindow` + `--web-settings`/`YANHEK_WEB_SETTINGS=1` 兜底开关;
+- `settings_native_test.go`:7 条 `ui.Tester` 无窗口测试(渲染 / 保存 / 保存失败 /
+  立即测试 / 检查登录轮询 / 单源登录 / 返回);
+- `automation_e2e.go`:只在 `-tags e2e` 构建时链接 `plugins/automation` 插件。
+
+**结构**
+- `settingsBackend` 把"要读写的世界"收成函数(`Load/Save/TestAutoLogin/LoginState/
+  StartCheck/StartSourceLogin/OnBack`):生产绑定 `currentSettings/saveSettings/
+  runAutoLoginTest/loginstate`,测试用 fake,不碰磁盘、不起浏览器;
+- 布局:顶栏固定 + 中部 `ScrollView` + **底栏保存条固定**(窗口矮也不用滚到底找保存);
+- 长任务(保存、立即测试)在 goroutine 里跑,`ctx.Post` 回主线程;登录检查/单源登录
+  用 `ctx.After(1.2s)` 自递归轮询,12 分钟超时;
+- 窗口角色仍是 `roleSettings`(`watchWindow` / `adoptRole` / 去重 / 托盘行为不变),
+  与网页版共用 `StateKey("settings")` 的位置大小记忆;
+- 导航:速查/登录页上的「设置」链接现一律 `openSettingsWindow()` 开独立设置窗口,
+  不再把当前窗口换成设置页;网页版设置窗口自己在 `/login` 时点「设置」仍放行;
+- 所有交互元素带稳定 `Key`(`save` / `back` / `switch-autocheck` / `radio-exit` …),
+  给无障碍树、`mygo-automation` 与 e2e 用。
+
+**实测**
+- `go test -short -run TestSettingsNative`:7 条 0.25 s;`mygo vet .` 通过;
+- 真窗口 e2e(`-tags e2e` + `mygo-automation`):`snapshot -i` 列出全部 `key=`；
+  `press key=switch-autocheck` 开关并解锁时间输入;选「退出程序」→ 保存 →
+  `settings.json` 落盘(`auto_check=true`、`close_behavior=exit`);`press key=back`
+  打开速查窗口并关闭设置窗口;速查页点「设置」链接打开原生设置窗口且速查页不被换页;
+- 网页兜底 `--web-settings` 仍能打开原来的设置页窗口;
+- exe:`11.1 MiB → 16.5 MiB`(`-s -w -trimpath`,整包 ui 控件库进来了;spike 只用到
+  少量控件时是 12.85 MiB,说明按用到的控件增量)。
+
+**待办**
+- 矮窗口下"关闭窗口时"卡片需滚动才能看到,滚动手感待真人确认;
+- P2 登录向导、P3 速查页未做;`web/settings.html` 先保留(--web-settings 兜底)。

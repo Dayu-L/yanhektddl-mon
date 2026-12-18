@@ -199,10 +199,16 @@ func openWindow() {
 }
 
 // openSettingsWindow 打开设置页(独立窗口);已打开则前置。
+// 默认是原生 UI 版(settings_native.go);--web-settings / YANHEK_WEB_SETTINGS=1
+// 退回原来的网页版窗口(试点期兜底)。
 func openSettingsWindow() {
 	if w := windowFor(roleSettings); w != nil {
 		focusWindow(w)
 		logger.Printf(">> 设置窗口已存在,已切换到前台")
+		return
+	}
+	if !settingsBrowserEnabled() {
+		openNativeSettingsWindow()
 		return
 	}
 	width, height := defaultWindowSize(760, 660)
@@ -254,6 +260,25 @@ func keepAppNavigation(w *mygo.Window) {
 		}
 		cur := roleOfURL(page.URL())
 		target := roleOfURL(e.URL)
+		// 设置永远是独立窗口:速查/登录页上的「设置」链接 -> 打开或前置设置窗口,
+		// 不把当前窗口换成设置页。网页版设置窗口自己在 /login 时点「设置」除外
+		// (那时 settingsWin 就是它自己,放行让它回到 /settings)。
+		if target == roleSettings {
+			if sw := windowFor(roleSettings); sw == w {
+				// 设置窗口自己 -> 放行
+			} else {
+				e.PreventDefault()
+				go func() {
+					if sw != nil {
+						logger.Printf(">> 已打开设置窗口,改为前置它")
+						focusWindow(sw)
+					} else {
+						openSettingsWindow()
+					}
+				}()
+				return
+			}
+		}
 		other := windowForOther(target, w)
 		switch navDecision(cur, target, other != nil) {
 		case navDismissCurrent:
