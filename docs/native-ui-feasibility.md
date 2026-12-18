@@ -1,0 +1,100 @@
+# 弃用 WebView 前端、改用 mygo 原生 UI 的可行性评估
+
+> 结论先行:**可行,而且比预期划算**。已用真数据做了一版速查页 spike 实测:
+> 版面观感接近、启动快一倍、内存降到零头、UI 可以无窗口跑测试(0.02s);
+> 代价是 exe 约 +1.7 MiB、迭代从"改 HTML 刷新"变成"改 Go 重编译"、
+> 以及一个真实缺口——作业要求原文是 HTML 片段。
+> 建议按 **设置窗口 → 登录向导 → 速查页** 三步走,先做设置窗口试点(1.5~2 人日)。
+
+## 1. 验证方式("边做边看")
+
+在 `build/spike-native/`(独立 `go.mod`,未入库、不进主模块依赖)写了一个 spike:
+
+- 用 `github.com/egoist/mygo/ui` + `style` 复刻速查页核心版面:顶栏 + 筛选 chip +
+  大号倒计时主卡片 + 虚拟化任务列表 + 行内展开详情 + 行尾按钮,直接读真实的
+  `ddl_data.json`(102 条任务);
+- `go run . ../../../ddl_data.json` 看真窗口;`go test .` 用 `ui.NewTester`
+  不开窗口跑视图断言;
+- 代码规模:约 380 行 Go(含数据加载、筛选、倒计时、虚拟化列表、详情展开),
+  这就是速查页大部分版面的真实成本。
+
+## 2. 实测数据(同一台机:Win11 4K@250%)
+
+| 指标 | 现役(WebView2 壳) | 原生 UI spike | 说明 |
+|---|---|---|---|
+| exe 体积(`-s -w -trimpath`) | 11.11 MiB | 12.85 MiB | spike 还带着 chromedp 空引用;净增量 ≈ **+1.7 MiB**,主要是字体排版数据表(`go-text/typesetting`) |
+| 窗口出现耗时 | 637 ms | 286 ms | 轮询 `MainWindowTitle` 非空;原生内容首帧即完整,网页还要等页面/字体/首个 `fetch` |
+| 空载内存 | 605 MiB 工作集 / 442 MiB 私有 | 77 MiB 工作集 / 102 MiB 私有 | WebView2 侧是主进程(38 MiB)+ 6 个自有的 `msedgewebview2` 子进程;工作集含共享 GPU 页,即便打折也是数量级差异 |
+| UI 自动化测试 | 断言 HTML 字符串 / 人工点 | `ui.NewTester`:筛选→计数 4→3→展开→折叠,4 步断言 **0.02 s** | 断言的是"用户看到什么"(文本/点击/条件),不是字符串 |
+| 运行时依赖 | WebView2 Runtime(Win10 可能缺) | **无** | 原生 UI 走 Direct3D 11,Win10/11 自带 |
+| 中文/粗体/高分屏 | Chromium 渲染 | 系统字体回退 + GPU 渲染,截图里微软雅黑式粗体、250% 缩放清晰 | 无需自带字体或字形表 |
+| 窗口函数 | `WindowOptions{Content: ui.View(view)}` | 混合窗口官方支持:同一程序可各有网页窗口与原生窗口 | 迁移可渐进 |
+
+## 3. 能力映射:要做的每一块都有现成组件
+
+| 现在的页面元素 | mygo 原生 UI 对应 |
+|---|---|
+| 卡片 / 布局 / 间距 / 圆角 / 描边 / 背景 | `ui.Row` / `ui.Column` + `s.Background/BorderWidth/BorderColor/Radius/Padding/Gap/Width/Height/Grow/Fill` |
+| 来源单选、类型多选 chip | `ui.Toggle`(或 `ui.Button` + 选中态样式);多选 = `Signal[[]string]` |
+| 按秒跳的倒计时 | `Signal[time.Time]` + `Context.After(1s)` 自递归;`ui.Text(func() string)` 绑定 |
+| 大号数字/标题字重色阶 | `s.FontSize(46)` `s.FontWeight(s.Bold)` `s.TextColor(s.Palette.Accent)` |
+| 100+ 行任务列表 | `ui.List`(虚拟化,只渲染可见行;`RowHeight()`/`EstimatedRowHeight()`) |
+| 行内展开详情 | `ui.Show(cond, …)`(spike 已跑通;真机滚动几何待回归) |
+| 打开外站 / 忽略 / 刷新 / 重试 | `Context.OpenURL` / 直接改 Go 状态 / `ui.Button` + `Context.AddToast` |
+| 设置页表单 | `ui.Switch` `ui.Radio` `ui.Checkbox` `ui.TimeInput`(中文「下午3:04」)`ui.TextInput`(含密码模式、输入法)`ui.Button` `ui.Toast` |
+| 登录状态列表 + 单源登录 | `ui.Column` + `ui.For` + `ui.Button` + `ui.Spinner` |
+| 确认对话框 | `ui.Dialog` / `ui.AlertDialog` |
+| 主题/深色 | `style.Palette` 跟随桌面自动深浅;可锁定品牌浅色(`Context.SetTheme`) |
+| 无障碍 / 键盘 / 右键菜单 / 复制 | 内建(AccessKit 树、Edit 菜单、`Selectable()`、`ui.Shortcut`) |
+| Markdown 渲染 | `ui/markdown`(CommonMark + GFM) |
+| 需要保真渲染 HTML 时 | `ui.WebView`:原生窗口里嵌一块网页区域(官方支持的混合形态) |
+
+## 4. 真实缺口与对策
+
+1. **作业要求原文是 HTML(最大缺口)**
+   实测 `ddl_data.json` 的 `desc` 是带内联样式/图片的 HTML 片段(页面原本用
+   `innerHTML` 渲染)。三条路:
+   - ① 去标签转纯文本(spike 已做):最简单,丢格式和图片;
+   - ② HTML → Markdown,用 `ui/markdown` 渲染:保留段落/列表/加粗/链接,
+     图片需定本地/网络加载策略。**推荐先走这条**;
+   - ③ 详情区嵌 `ui.WebView` 只渲染这一块:保真,但仍要 WebView2 运行时,
+     与"去掉 WebView2"的目标冲突;若接受混合形态可选。
+2. **多选筛选**:spike 只做了单选;多选是 `Signal[[]string]` + `ui.Toggle`,成本低。
+3. **可变行高列表**(展开详情)在真实滚动容器里要回归一轮;`ui.NewTester`
+   不测滚动几何,需真机确认。
+4. **观感对齐**:间距/灰阶/字重对照 `web/app.css` 的令牌调一遍,改动集中在一处
+   `style` 常量;mygo 有 Inspector 可以看元素与样式。
+5. **测试迁移**:`server_test.go` 里断言 HTML 字符串的几条换成 `ui.Tester`
+   视图断言;HTTP 接口层的测试大部分随页面路由一起删掉(原生 UI 不需要
+   `fetch`/协议/`renderPage` 注入,状态直接在 Go 里)。
+
+## 5. 工作量估算
+
+| 阶段 | 范围 | 估时 |
+|---|---|---|
+| P1 设置窗口试点 | settings 原生视图 + 表单/状态/按钮 + 直接调设置/登录逻辑 + Tester 测试;网页版保留可切换 | 1.5–2 人日 |
+| P2 登录向导 | login 原生视图 + 等待/进度/错误态 | 1 人日 |
+| P3 速查页 | dashboard 全功能(多选筛选、分组、倒计时、虚拟化列表、详情、忽略、未登录/空态)+ 去掉 `server.go` 的页面与协议层 | 3–4 人日 |
+| P4 收尾 | 删 `web/`、`renderPage`、页面路由、`mygo` 协议注册;文档/CI/发布回归 | 1–2 人日 |
+
+合计 **6.5–9 人日**;只做 P1 是 **2 人日**,不满意随时停或回退。
+
+## 6. 风险
+
+| 风险 | 缓解 |
+|---|---|
+| mygo `ui` 仍是 beta(与外壳同版本),API 可能破坏性变更 | 锁版本;升级单独提交;窗口层已有 `shell.go` 适配层先例 |
+| 迭代节奏:改 Go 重编译(~2 s)vs 改 HTML 刷新 | 换来 Go 类型检查 + `ui.NewTester` 0.02 s 的可断言 UI 测试 |
+| 详情 HTML 保真 | 见 §4.1:先 Markdown,必要时局部嵌 `ui.WebView` |
+| 观感调整成本 | 令牌集中;Inspector 可看元素;spike 观感已经接近 |
+| exe/安装包变大 | +1.7 MiB / 安装包约 +0.6 MiB,可接受 |
+| 失去 CSS 的灵活性(响应式/动画) | 本项目是固定桌面布局,影响小 |
+
+## 7. 建议路线("边做边看")
+
+1. **现在就做 P1**:把设置窗口换成原生视图,发布时先与原网页版并存(可切换),
+   收集观感与手感;
+2. 观感 OK 再推 P2(登录向导)→ P3(速查页);
+3. 混合窗口被官方支持,每个阶段都能独立发布,**不需要大爆炸重写**;
+4. 目标形态:整程序不再依赖 WebView2 运行时(Win10 用户不再被卡),且 UI 有
+   无窗口自动化测试;若详情保真必须,则只在详情那一块保留 `ui.WebView`。
