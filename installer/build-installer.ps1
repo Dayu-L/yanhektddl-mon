@@ -2,7 +2,7 @@
 #   dist\yanhektddl-setup-<版本>.exe          安装包(Inno Setup)
 #   dist\yanhektddl-<版本>-portable.zip       便携版(单 exe + 便携脚本,deflate 最高级)
 # 用法:pwsh installer\build-installer.ps1 [-Version 0.4.0]
-param([string]$Version = "0.10.2")
+param([string]$Version = "0.11.0")
 
 $ErrorActionPreference = "Stop"
 # 脚本位于 installer\ 子目录,项目根目录是其父目录
