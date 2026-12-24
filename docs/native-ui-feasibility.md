@@ -265,3 +265,28 @@ ui.Button(label).Style(base, s.When(active, selected))
 - 真人确认滚动手感与观感;删除 `web/` 三页与 `server.go` 的页面/协议层
   (`--web-*` 兜底保留到下一版或直接删,由发布决定);
 - 详情里的远程图片仍不内联显示(链接替代)。
+
+## 11. 升级到 mygo v1.0.0-beta.15(依赖与 API 核对)
+
+**唯一破坏性变更命中了本项目的一处**:自定义协议从 `mygo.Protocol.Handle` 移到
+独立包 `protocol.Handle`(`github.com/egoist/mygo/protocol`)——`shell.go` 改一行
+import + 调用即可;顺带 `golang.org/x/net` 从间接依赖里消失(根包不再引入 net/http)。
+其余我们使用的 API(`NewWindow/WindowOptions/Content: ui.View/NewTray/RequestSingleInstanceLock/
+OnSecondInstance/WebViewAvailable/Shell.OpenExternal/Screen.Displays/Secrets 未用` 等)
+与 `ui`/`style`/`ui/markdown`/`ui/golden`/`plugins/automation` 的调用全部无需改动,
+`go test -short`(含 Golden)与 `mygo vet .` 一次通过。
+
+**用上新版特性的一处**:beta.15 起 `ui.Tester.Texts()` 会列出输入框/文本域的当前内容
+(密码显示为掩码 `••••••`)。测试据此加强:
+- 设置页:学号预填可见;输入密码后界面文本里绝不出现明文、只有掩码;保存成功后掩码消失(已清空);
+- 登录页:已保存凭据时学号预填;填写密码后同样断言"无明文 + 有掩码",保存后清空。
+
+**评估后未采用的**:`s.TextBoxTrim`/`FontMetrics`(排版微调,现观感已够)、
+`Page.OnConsoleMessage`/`PageOptions.HighRefreshRate`(仅网页兜底窗口)、
+`Router`/`Store`/`Async`(无对应需求)。Windows「恢复窗口时自动收进工作区」的新修复
+与我们 `shell.go` 的 `fitOnScreen` 重叠——保留后者(它还负责默认尺寸收敛与居中),
+行为不变。
+
+**配套**:本机 `build/spike-native/bin/mygo.exe` 与 `mygo-automation.exe` 已按 beta.15
+重编(spike 独立模块也同步到 beta.15);`-tags e2e` 真窗口验证通过(筛选、开设置窗、
+退出);exe 18.72 MiB(beta.14 时 18.43 MiB)。

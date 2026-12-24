@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -133,6 +134,10 @@ func TestLoginNativeViewHasCredHint(t *testing.T) {
 	if !tt.HasText("已保存学号和密码:直接点「开始登录」即可,会话过期时也会自动登录。要换密码就改上面的密码框。") {
 		t.Errorf("已保存凭据时应换提示语:%v", tt.Texts())
 	}
+	// beta.15 起 tt.Texts() 也列出输入框内容:学号应预填
+	if !tt.HasText("1120231337") {
+		t.Errorf("已保存凭据时应预填学号:%v", tt.Texts())
+	}
 }
 
 // 完整流程:不填凭据 -> 开始登录 -> 等待 -> 成功 -> 打开速查窗口。
@@ -186,12 +191,20 @@ func TestLoginNativeViewCredsFlow(t *testing.T) {
 
 	fillField(t, tt, "学号", "1120231337")
 	fillField(t, tt, "统一身份认证密码", "s3cret")
+	if strings.Contains(strings.Join(tt.Texts(), " "), "s3cret") {
+		t.Error("密码不应以明文出现在界面文本里")
+	}
+	if !tt.HasText("••••••") {
+		t.Errorf("密码框应显示掩码;texts=%v", tt.Texts())
+	}
 	f.setStatus(loginRunVM{Running: true})
 	if err := tt.Click("开始登录"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, tt, func() bool { _, starts := f.counts(); return starts == 1 })
 	tt.Frame()
+	// 凭据保存成功后密码框清空(掩码消失)
+	waitFor(t, tt, func() bool { return !tt.HasText("••••••") })
 
 	f.mu.Lock()
 	got := f.saveCalls[0]

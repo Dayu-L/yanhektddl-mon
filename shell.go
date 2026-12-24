@@ -21,6 +21,7 @@ import (
 	"sync/atomic"
 
 	"github.com/egoist/mygo"
+	"github.com/egoist/mygo/protocol"
 )
 
 const (
@@ -146,7 +147,7 @@ func runShell(openOnStart winRole) error {
 
 	mygo.App.WhenReady(func() {
 		// 自定义协议要赶在建窗口之前注册:注册后即取代默认的 static frontend
-		if err := mygo.Protocol.Handle("mygo", newMux()); err != nil {
+		if err := protocol.Handle("mygo", newMux()); err != nil {
 			logger.Printf(">> 注册自定义协议失败:%v", err)
 			msgBox("页面协议注册失败:"+err.Error(), appTitle)
 			quitApp()

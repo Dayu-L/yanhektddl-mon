@@ -1,6 +1,7 @@
 package main
 
 import (
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -144,6 +145,8 @@ func TestSettingsNativeViewRenders(t *testing.T) {
 		"已保存密码(留空则沿用);要换密码直接填写。",
 		"关闭窗口时", "最小化到托盘", "退出程序",
 		"保存设置", "延河课堂 DDL v" + version,
+		// beta.15 起 tt.Texts() 也列出输入框内容:学号应预填
+		"1120231337",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("缺少文本 %q;页面上的文本:%v", want, tt.Texts())
@@ -158,12 +161,24 @@ func TestSettingsNativeViewSave(t *testing.T) {
 	f := sampleFake()
 	tt := newSettingsTester(t, f)
 
-	// 关掉自动检测、把关闭行为改成退出程序,再保存
+	// 关掉自动检测、把关闭行为改成退出程序、填一个密码,再保存
 	if err := tt.Click("自动检测开关"); err != nil {
 		t.Fatal(err)
 	}
 	if err := tt.Click("退出程序"); err != nil {
 		t.Fatal(err)
+	}
+	if err := tt.Click("统一身份认证密码"); err != nil {
+		t.Fatal(err)
+	}
+	tt.Type("s3cret")
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), " ")
+	if strings.Contains(joined, "s3cret") {
+		t.Error("密码不应以明文出现在界面文本里")
+	}
+	if !tt.HasText("••••••") {
+		t.Errorf("密码框应显示掩码;texts=%s", joined)
 	}
 	if err := tt.Click("保存设置"); err != nil {
 		t.Fatal(err)
@@ -188,8 +203,16 @@ func TestSettingsNativeViewSave(t *testing.T) {
 	if got.SchoolSid != "1120231337" {
 		t.Errorf("学号应原样带上,得到 %q", got.SchoolSid)
 	}
+	if got.Password != "s3cret" {
+		t.Errorf("密码应随表单提交,得到 %q", got.Password)
+	}
 	if !tt.HasText("✓ 设置已保存,自动检测已关闭,自动登录已开启") {
 		t.Errorf("保存提示不对:%v", tt.Texts())
+	}
+	// 保存成功后密码框应被清空(beta.15 的 Texts 能看出掩码消失)
+	waitFor(t, tt, func() bool { return !tt.HasText("••••••") })
+	if strings.Contains(strings.Join(tt.Texts(), " "), "s3cret") {
+		t.Error("密码不应以明文出现在界面文本里")
 	}
 }
 
