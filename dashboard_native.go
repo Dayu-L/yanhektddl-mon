@@ -560,6 +560,19 @@ func dashboardNativeView(be *dashBackend) {
 		kinds.Set(next)
 	}
 
+	// 图标按钮(对齐网页版 .iconbtn:透明底、hover 出浅底、文字色变深)
+	iconBtn := func(key, label string, size float32, icon func() *ui.SVG, onClick func()) ui.Element {
+		return ui.Button("").Label(label).Key(key).OnClick(onClick).Children(func() {
+			ui.Icon(icon).Style(s.Of(s.Width(size), s.Height(size)))
+		}).Style(s.Of(
+			s.Padding(6), s.Radius(6), s.Background(s.Transparent), s.BorderWidth(0),
+			s.TextColor(s.Palette.TextMuted),
+			s.Hover(s.Background(s.Palette.SurfaceHover), s.TextColor(s.Palette.Text)),
+			s.Pressed(s.Background(s.Palette.SurfacePressed), s.TextColor(s.Palette.Text)),
+			s.Cursor(s.CursorPointer),
+		))
+	}
+
 	// 行渲染
 	rowView := func(r dashRow, mode string) {
 		// 标题颜色对齐网页版 .r-title:正文色(黑),弱化行(已完成/已忽略)用 muted、字重 400
@@ -569,7 +582,9 @@ func dashboardNativeView(be *dashBackend) {
 			titleStyle = s.Of(s.FontSize(14), s.FontWeight(s.Regular), s.SingleLine(true),
 				s.TextColor(s.Palette.TextMuted), s.Hover(s.TextColor(s.Palette.TextMuted)))
 		}
-		ui.Column().Style(s.Of(s.Gap(6), s.Padding(6, 2))).Children(func() {
+		// 行距:上下 11(原 6,对齐网页版 .row),行与行之间加一条细分隔线(--rule #f0f0f0)
+		ui.Column().Style(s.Of(s.Gap(6), s.Padding(11, 2),
+			s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Hex("#f0f0f0")))).Children(func() {
 			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(10))).Children(func() {
 				ui.Column().Style(s.Of(s.Grow(1), s.MinWidth(0), s.Gap(2))).Children(func() {
 					ui.Link(r.Title, r.URL).Key("title-" + r.Key).Style(titleStyle)
@@ -595,21 +610,29 @@ func dashboardNativeView(be *dashBackend) {
 					switch mode {
 					case "ignored":
 						if !r.Auto {
-							ui.Button("恢复").Key("unignore-" + r.Key).OnClick(func() { doIgnore(r.Key, false) })
+							iconBtn("unignore-"+r.Key, "取消忽略", 14,
+								func() *ui.SVG { return iconUndo },
+								func() { doIgnore(r.Key, false) })
 						}
 					case "done":
 						// 与网页版一致:已完成行不给操作按钮(标题本身可点)
 					default:
 						if r.DescMD != "" {
-							ui.Button(func() string {
-								if openMap.Get()[r.Key] {
-									return "收起"
-								}
-								return "详情"
-							}).Key("detail-" + r.Key).OnClick(func() { setOpen(r.Key) })
+							iconBtn("detail-"+r.Key, "任务说明", 15,
+								func() *ui.SVG {
+									if openMap.Get()[r.Key] {
+										return iconChevU
+									}
+									return iconChevD
+								},
+								func() { setOpen(r.Key) })
 						}
-						ui.Button("打开 ↗").Key("open-" + r.Key).OnClick(func() { be.OpenURL(r.URL) })
-						ui.Button("忽略").Key("ignore-" + r.Key).OnClick(func() { doIgnore(r.Key, true) })
+						iconBtn("open-"+r.Key, "在新标签页打开任务", 14,
+							func() *ui.SVG { return iconExt },
+							func() { be.OpenURL(r.URL) })
+						iconBtn("ignore-"+r.Key, "忽略此任务", 14,
+							func() *ui.SVG { return iconEyeOff },
+							func() { doIgnore(r.Key, true) })
 					}
 				})
 			})
@@ -644,7 +667,10 @@ func dashboardNativeView(be *dashBackend) {
 						ui.Show(func() bool {
 							return !expanded.Get()[sec] && len(rows()) > opts.cap
 						}, func() {
-							ui.Button("展开全部").Key("more-" + sec).OnClick(func() { setExpanded(sec) })
+							ui.Button("").Label("展开全部").Key("more-" + sec).Children(func() {
+								ui.Icon(iconChevrons).Style(s.Of(s.Width(12), s.Height(12)))
+								ui.Text("展开全部").Style(s.NoWrap(true))
+							}).OnClick(func() { setExpanded(sec) })
 						})
 					}
 				})
@@ -701,7 +727,8 @@ func dashboardNativeView(be *dashBackend) {
 	ui.Column().Style(pageStyle).Children(func() {
 		// 标题行(固定)
 		ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(10))).Children(func() {
-			ui.Column().Style(s.Of(s.Grow(1), s.Gap(2))).Children(func() {
+			ui.Image(iconMark).Style(s.Of(s.Width(26), s.Height(26)))
+			ui.Column().Style(s.Of(s.Grow(1), s.MinWidth(0), s.Gap(2))).Children(func() {
 				ui.Text("延河课堂 DDL").Style(s.Of(s.FontSize(24), s.FontWeight(s.Bold)))
 				ui.Show(func() bool { return finding.Get() != "" }, func() {
 					ui.Text(func() string { return finding.Get() }).Style(s.Of(s.FontSize(12),
@@ -721,17 +748,23 @@ func dashboardNativeView(be *dashBackend) {
 				}
 				return "数据截至 " + ts
 			}).Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted)))
-			ui.Button("设置").Key("settings").OnClick(func() {
+			ui.Button("").Label("设置").Key("settings").Children(func() {
+				ui.Icon(iconGear).Style(s.Of(s.Width(14), s.Height(14)))
+				ui.Text("设置").Style(s.NoWrap(true))
+			}).OnClick(func() {
 				if be.OpenSettings != nil {
 					go be.OpenSettings()
 				}
 			})
-			ui.Button(func() string {
-				if refreshing.Get() {
-					return "抓取中…"
-				}
-				return "刷新数据"
-			}).Key("refresh").Disabled(refreshing).OnClick(doRefresh)
+			ui.Button("").Label("刷新数据").Key("refresh").Disabled(refreshing).Children(func() {
+				ui.Icon(iconRefresh).Style(s.Of(s.Width(14), s.Height(14)))
+				ui.Text(func() string {
+					if refreshing.Get() {
+						return "抓取中…"
+					}
+					return "刷新数据"
+				}).Style(s.NoWrap(true))
+			}).OnClick(doRefresh)
 			ui.Show(refreshing, func() { ui.Spinner().Style(s.Of(s.Width(18), s.Height(18))) })
 		})
 
@@ -887,7 +920,10 @@ func dashboardNativeView(be *dashBackend) {
 													}).Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
 												})
 											})
-											ui.PrimaryButton("去完成").Key("hero-go").OnClick(func() {
+											ui.PrimaryButton("").Label("去完成").Key("hero-go").Children(func() {
+												ui.Text("去完成").Style(s.NoWrap(true))
+												ui.Icon(iconArrow).Style(s.Of(s.Width(15), s.Height(15)))
+											}).OnClick(func() {
 												if hr, ok := heroOf(filtered()); ok {
 													be.OpenURL(hr.URL)
 												}

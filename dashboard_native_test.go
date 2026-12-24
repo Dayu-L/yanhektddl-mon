@@ -276,21 +276,18 @@ func TestDashNativeDetailToggle(t *testing.T) {
 	f := newFakeDash()
 	tt := newDashTester(t, f)
 
-	// 第一条「详情」属于已过期的 m1(分组顺序 missed 在前)
+	// 第一条「任务说明」(chevron 图标按钮)属于已过期的 m1(分组顺序 missed 在前)
 	if tt.HasText("已经过期了") {
 		t.Fatal("详情默认应折叠")
 	}
-	mustClick(t, tt, "详情")
+	mustClick(t, tt, "任务说明")
 	if !tt.HasText("已经过期了") {
-		t.Errorf("点详情应展开作业要求(markdown 渲染);texts=%v", tt.Texts())
+		t.Errorf("点任务说明应展开作业要求(markdown 渲染);texts=%v", tt.Texts())
 	}
-	// 展开后按钮变「收起」,再点折叠
-	if !tt.HasText("收起") {
-		t.Errorf("展开后按钮应显示「收起」")
-	}
-	mustClick(t, tt, "收起")
+	// 再点折叠(图标在 chevD/chevU 之间切换,无障碍名不变)
+	mustClick(t, tt, "任务说明")
 	if tt.HasText("已经过期了") {
-		t.Errorf("再点应收起")
+		t.Errorf("再点应折叠")
 	}
 }
 
@@ -316,7 +313,7 @@ func TestDashNativeIgnoreAndRestore(t *testing.T) {
 	// 先筛到只剩「话题讨论」那 1 条,再点「忽略」(否则页面上会有一排同名按钮)
 	mustClick(t, tt, "话题讨论 1")
 	tt.Advance(20 * time.Millisecond)
-	mustClick(t, tt, "忽略")
+	mustClick(t, tt, "忽略此任务")
 	waitForDash(t, tt, func() bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()
@@ -340,7 +337,7 @@ func TestDashNativeIgnoreAndRestore(t *testing.T) {
 	if !tt.HasText("已忽略 3 项") {
 		t.Errorf("清除筛选后已忽略应有 3 项;texts=%v", tt.Texts())
 	}
-	mustClick(t, tt, "恢复")
+	mustClick(t, tt, "取消忽略")
 	waitForDash(t, tt, func() bool {
 		f.mu.Lock()
 		defer f.mu.Unlock()

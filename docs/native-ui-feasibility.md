@@ -226,6 +226,14 @@ ui.Button(label).Style(base, s.When(active, selected))
 - 标题配色对齐网页版 `.r-title` / `.hero-title`:正文色(黑),弱化行(已完成/已忽略)
   用 muted + 字重 400;`ui.Link` 默认是强调色(蓝),要显式 `s.TextColor(Palette.Text)`
   并给 `s.Hover(s.TextColor(...))`(保留 Link 自带的 hover 下划线)。
+- 图标:`icons_native.go` 把网页版的 `ICON_PATHS`(arrow/ext/chevD/chevU/chevrons/
+  eyeOff/undo)、标题栏时钟标(`iconMark`)与登录页的齿轮(设置)搬成了 `ui.Icon`/
+  `ui.Image`(`ui.MustParseSVG` 包初始化解析一次,24×24 描边 1.8、`currentColor`
+  随文字色);行内动作由文字按钮改为图标按钮(透明底、hover 浅底、28px 命中区),
+  无障碍名走 `.Label("任务说明" / "在新标签页打开任务" / "忽略此任务" / "取消忽略")`
+  —— 图标对读屏不可见,必须给 Label;自动化 Key 不变。
+- 行距:每行上下 padding 6 → 11(对齐网页版 `.row`),并加 `s.BorderWidth(0,0,1,0)`
+  细分隔线(--rule #f0f0f0);Golden 基准已随之重生成。
 - 像素回归:`TestDashNativeGolden`(`testdata/dashboard.png`,固定样例数据 + 固定虚拟时钟,
   1000×820,~90 KB);`MYGO_UPDATE_GOLDEN=1 go test -run TestDashNativeGolden .` 更新基准,
   失败时写 `dashboard.got.png`。实测把标题改回强调色 → 2578/820000 像素不同即失败。

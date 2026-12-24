@@ -297,7 +297,10 @@ func loginNativeView(be *loginBackend) {
 						ui.Text("延河课堂 ").Style(s.Of(s.FontSize(17), s.FontWeight(s.Bold)))
 						ui.Text("DDL").Style(s.Of(s.FontSize(17), s.FontWeight(s.Bold), s.TextColor(s.Palette.Accent)))
 						ui.Row().Style(s.Of(s.Grow(1)))
-						ui.Button("设置").Key("settings").OnClick(func() {
+						ui.Button("").Label("设置").Key("settings").Children(func() {
+							ui.Icon(iconGear).Style(s.Of(s.Width(14), s.Height(14)))
+							ui.Text("设置").Style(s.NoWrap(true))
+						}).OnClick(func() {
 							if be.OpenSettings != nil {
 								go be.OpenSettings()
 							}
