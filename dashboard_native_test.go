@@ -229,6 +229,18 @@ func TestDashNativeFilterKindAndClear(t *testing.T) {
 			t.Errorf("筛选后来源计数应含 %q;texts=%v", want, tt.Texts())
 		}
 	}
+	// 多选可叠加:再点「作业 13」→ 话题讨论 + 作业共 14 条
+	mustClick(t, tt, "作业 13")
+	tt.Advance(20 * time.Millisecond)
+	if !tt.HasText("全部 14") {
+		t.Errorf("作业+话题讨论叠加后来源「全部」应为 14;texts=%v", tt.Texts())
+	}
+	// 再点一次「作业 13」= 取消该类型,只剩话题讨论 1 条
+	mustClick(t, tt, "作业 13")
+	tt.Advance(20 * time.Millisecond)
+	if !tt.HasText("全部 1") {
+		t.Errorf("取消作业后应只剩话题讨论;texts=%v", tt.Texts())
+	}
 	// 清除筛选后恢复全量
 	mustClick(t, tt, "清除筛选")
 	tt.Advance(20 * time.Millisecond)

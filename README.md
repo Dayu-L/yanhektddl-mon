@@ -15,7 +15,7 @@
 
 ## 功能
 
-- **零依赖**:单个 exe,双击即用,无需安装 Python 或任何环境(窗口用系统自带的 WebView2 内核,抓取用系统自带的 Edge)
+- **零依赖**:单个 exe,双击即用,无需安装 Python 或任何环境(窗口是自绘的原生 UI,抓取用系统自带的 Edge)
 - **多平台汇总**:乐学的作业与测验、智慧树共享课与智慧课程的作业测试 / 考试 / 话题讨论,同一张清单呈现;速查页按数据源打标签,可一键只看某一个平台
 - **筛选**:来源单选(乐学 / 智慧树),类型多选(作业、考试/测验、话题讨论、问卷可任意叠加,再点一次取消)
 - **一屏总览**:所有课程的作业、测验、问卷按截止时间排序,倒计时按秒跳动
@@ -37,7 +37,6 @@
 |---|---|
 | Windows 10 / 11 | 64 位 |
 | Microsoft Edge | 系统自带,无需额外安装(抓取数据用;缺 Edge 时自动尝试 Chrome) |
-| Microsoft Edge WebView2 运行时 | 承载程序自己的窗口。Windows 11 自带;Windows 10 一般随 Edge 自动安装,缺失时程序会提示下载地址(只有窗口受影响,`--fetch`/定时巡检照常) |
 | 能访问校园平台 | 校园网 / VPN 环境下使用 |
 
 **不再需要 Python。** 旧版 Python 实现(Playwright 方案)完整保留在
@@ -133,9 +132,6 @@
 | `--uninstall-task` | 删除该计划任务 |
 | `--quit` | 通知运行中的桌面服务退出(脚本/排障用) |
 | `--settings` | 桌面模式下直接打开设置窗口(可做成开始菜单快捷方式) |
-| `--web-settings` | 设置窗口改用原网页版(试点期排障用,等价环境变量 `YANHEK_WEB_SETTINGS=1`) |
-| `--web-login` | 登录向导改用原网页版(试点期排障用,等价环境变量 `YANHEK_WEB_LOGIN=1`) |
-| `--web-dashboard` | 速查页改用原网页版(试点期排障用,等价环境变量 `YANHEK_WEB_DASHBOARD=1`) |
 
 ## 常见问题
 
@@ -189,9 +185,8 @@
   会如实标出来,不会再拿上一轮的旧结果充数。
 
 **Q:双击后窗口一闪而过?**
-服务在后台运行并常驻系统托盘,速查窗口由程序自己的 WebView2 窗口承载。
-若窗口没弹出,点托盘图标的「打开窗口」,或查看程序目录下 `server.log` 排错:
-日志里出现「未检测到 Microsoft Edge WebView2 运行时」时按提示装一下运行时即可。
+服务在后台运行并常驻系统托盘,速查窗口是程序自己的原生窗口。
+若窗口没弹出,点托盘图标的「打开窗口」,或查看程序目录下 `server.log` 排错。
 
 **Q:程序怎么彻底关闭?**
 **右键系统托盘里的本程序图标 → 退出**。默认关掉速查窗口只是把它收进托盘,
@@ -238,13 +233,14 @@ yanhektddl-mon/
 ├─ zhihuishu_share.go      # 智慧树共享课:recruitId 编码、Go 侧 HTTP 抓作业/考试(含网关预热)
 ├─ normalize.go            # 数据归一:三路来源的时间/ID/类型/状态/链接抹平成同一套
 ├─ report.go / types.go    # 数据模型、分组规则、Markdown/CSV 报告
-├─ server.go               # 页面与 /api/* 路由(经 mygo 自定义协议 mygo:// 提供)
 ├─ shell.go                # 桌面外壳:窗口/托盘/单实例/关闭行为(mygo)
 ├─ tray.go                 # 托盘图标与菜单
-├─ settings_native.go      # 设置窗口的原生 UI 版(--web-settings 可退回网页版)
-├─ login_native.go         # 登录向导的原生 UI 版(--web-login 可退回网页版)
-├─ dashboard_native.go     # 速查页的原生 UI 版(--web-dashboard 可退回网页版)
-├─ htmlmd.go               # 作业要求 HTML → Markdown
+├─ dashboard_native.go     # 速查窗口(原生 UI)
+├─ settings_native.go      # 设置窗口(原生 UI)
+├─ login_native.go         # 登录向导窗口(原生 UI)
+├─ icons_native.go         # 内联 SVG 图标(与旧网页版同一套)
+├─ htmlmd.go               # 作业要求 HTML → Markdown(给 ui/markdown 渲染)
+├─ refresh.go              # 全量刷新的状态机与入口(速查页「刷新数据」等)
 ├─ settings.go             # 设置读写(自动检测/关闭行为/自动登录)与计划任务同步
 ├─ autologin.go            # 自动登录:headless 浏览器里填统一身份认证表单(默认开,填了凭据才生效)
 ├─ autologin_state.go      # 自动登录被拒后的落盘退避(30 分钟 → 2/6 小时 → 一天一次)
@@ -255,7 +251,6 @@ yanhektddl-mon/
 ├─ platform_windows.go     # Win32 适配层:控制台/DPI/错误弹框/子进程隐藏(纯 syscall,无 CGO)
 ├─ platform_other.go       # 非 Windows 占位实现
 ├─ assets/                 # app.ico(exe 图标)、app.png、tray/tray_64.png(托盘图标)
-├─ web/                    # dashboard.html(速查页)、login.html、settings.html、app.css(共用样式)
 ├─ installer/              # installer.iss、中文语言包、build-installer.ps1
 ├─ scripts/                # 创建桌面快捷方式.bat、卸载.bat(便携版)
 ├─ tools/                  # make_icon.py(生成应用图标)
@@ -292,15 +287,12 @@ yanhektddl-mon/
      (该平台的参数需 `secretStr` 签名,细节见 `docs/zhihuishu-api.md`;
      该数据源属增量来源,未登录或接口异常时只记日志跳过)
 3. 数据写入 `ddl_data.json`,统一计算剩余时间、分组和报告,
-   同时供 Markdown/CSV 报告与本地页面使用。
-4. **桌面模式**([mygo](https://github.com/egoist/mygo) 外壳):页面与 `/api/*` 由进程内的
-   自定义协议 `mygo://localhost`(Windows 上呈现为 `http://mygo.localhost`)提供,
-   **不再监听任何本地端口**;窗口是程序自己的 WebView2 窗口,托盘与单实例也由 mygo 提供。
+   同时供 Markdown/CSV 报告与速查窗口使用。
+4. **桌面模式**([mygo](https://github.com/egoist/mygo) 外壳):三个窗口(速查/设置/登录)
+   都是 `mygo/ui` 原生视图,数据直接从 Go 侧快照算好渲染;**不监听本地端口、
+   不依赖 WebView2**;托盘、单实例与窗口生命周期也由 mygo 提供。
    关闭行为按设置执行:收进托盘,或关掉最后一个窗口即退出;`--quit` 可随时优雅关闭,
    程序不会在后台无痕残留。
-
-   前端仍是原来的三份 HTML + `app.css`,脚本里的 `fetch("/api/…")` 原样工作;
-   唯一的改动是删掉了 SSE 长连接(窗口存活改由窗口回调判定)。
 
 ## 开发与调试
 

@@ -1,7 +1,6 @@
 package main
 
 import (
-	_ "embed"
 	"errors"
 	"flag"
 	"fmt"
@@ -12,21 +11,9 @@ import (
 
 // dashboard.html 打入 exe,无需单独分发
 //
-//go:embed web/dashboard.html
-var dashboardHTML string
-
 // 版本号:默认值与 installer.iss/build-installer.ps1 保持一致,
 // 官方构建经 -ldflags "-X main.version=<版本>" 注入
 var version = "0.10.2"
-
-// webSettingsFlag 由 --web-settings 置位:设置窗口退回网页版(试点期兜底)。
-var webSettingsFlag bool
-
-// webLoginFlag 由 --web-login 置位:登录向导退回网页版(试点期兜底)。
-var webLoginFlag bool
-
-// webDashboardFlag 由 --web-dashboard 置位:速查页退回网页版(试点期兜底)。
-var webDashboardFlag bool
 
 // preprocessArgs 把裸的 --from-json 补成 --from-json=(即“使用默认快照路径”),
 // 以保持与旧版 `--from-json [路径]` 兼容。
@@ -68,9 +55,6 @@ func main() {
 	showVersion := flag.Bool("version", false, "显示版本号")
 	quitFlag := flag.Bool("quit", false, "通知运行中的桌面服务退出")
 	settingsFlag := flag.Bool("settings", false, "桌面模式下直接打开设置窗口")
-	webSettings := flag.Bool("web-settings", false, "设置窗口用原来的网页版(试点期兜底)")
-	webLogin := flag.Bool("web-login", false, "登录向导用原来的网页版(试点期兜底)")
-	webDashboard := flag.Bool("web-dashboard", false, "速查页用原来的网页版(试点期兜底)")
 	flag.Usage = func() {
 		fmt.Fprintln(os.Stderr, "乐学 DDL 监控(无参数 = 桌面模式:托盘常驻 + 速查窗口)")
 		flag.PrintDefaults()
@@ -156,9 +140,6 @@ func main() {
 	// ---- 桌面模式(双击 exe) ----
 	freeConsole()
 	initFileLog()
-	webSettingsFlag = *webSettings
-	webLoginFlag = *webLogin
-	webDashboardFlag = *webDashboard
 	openOnStart := roleDashboard
 	if *settingsFlag {
 		openOnStart = roleSettings

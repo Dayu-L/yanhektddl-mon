@@ -290,3 +290,32 @@ OnSecondInstance/WebViewAvailable/Shell.OpenExternal/Screen.Displays/Secrets 未
 **配套**:本机 `build/spike-native/bin/mygo.exe` 与 `mygo-automation.exe` 已按 beta.15
 重编(spike 独立模块也同步到 beta.15);`-tags e2e` 真窗口验证通过(筛选、开设置窗、
 退出);exe 18.72 MiB(beta.14 时 18.43 MiB)。
+
+## 12. P4 收尾记录:删掉网页层与兜底开关(三窗全原生)
+
+**删除**
+- `web/` 整目录(dashboard.html / login.html / settings.html / app.css);
+- `server.go`:整份 HTTP 页面/接口层(embeds、`apiData`、`renderPage`、`marshalNoEscape`、
+  `sendJSON/sendText`、`newMux` 与全部 `/api/*` 路由);保留下来的刷新状态机移到
+  `refresh.go`(`startRefresh/runRefresh/refreshRunning/setLoginRequired/loginRequired/
+  refreshDays/writeReportsFromSnapshot`);`jrow/jrows` 移进 `dashboard_native.go`;
+- `shell.go` 的自定义协议注册(`protocol.Handle`)、导航拦截(`keepAppNavigation`/
+  `roleOfURL`/`appPath`/`navDecision`/`isExternalURL`)、`WebViewAvailable` 预检;
+- 三个 `--web-dashboard/--web-settings/--web-login` 开关与 `YANHEK_WEB_*` 环境变量;
+- 网页版测试:`server_test.go`、`filter_e2e_test.go`、`ui_e2e_test.go`、`uidump_test.go`
+  及 settings/autologin 里的 HTTP/浏览器用例。
+
+**迁移后的测试覆盖(不是简单删掉)**
+- `refresh_test.go`:忽略标记往返;`loadDashVM` 数据契约(分组/key/auto 标记/HTML→MD);
+  登录状态快照 + 未知数据源拒绝;刷新位互斥与 `loginRequired` 读写;
+- `settings_test.go`:新增 `TestRealSaveSettingsForm`(非法时间被拒、保存后凭据密文落盘)、
+  `TestRealSaveLoginCreds`(只填一项不落盘、两项才存、去空白、只填密码补全学号、沿用规则);
+- `dashboard_native_test.go`:补多选叠加/取消断言(原网页版 E2E 的意图);
+- `shell_test.go` 只留 `TestHasArg`;`autologin_test.go` 删 HTTP 版视图测试(直连版
+  `TestSettingsViewHidesPassword` 已覆盖)。
+
+**结果**
+- 三个窗口不再有网页,程序**完全不需要 WebView2 运行时**(抓取仍用系统 Edge);
+- 依赖里去掉 `protocol`/`net/http` 相关页面层;exe 体积见构建输出(本次清理后);
+- `go vet`、`mygo vet .`、全量 `go test -short`(含 Golden)通过;`-tags e2e`
+  真窗口验证三窗打开/筛选/退出正常。

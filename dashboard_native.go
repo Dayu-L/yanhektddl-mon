@@ -1,7 +1,6 @@
 package main
 
-// 速查页的原生 UI 版(P3)。网页版 web/dashboard.html 留作兜底
-// (`--web-dashboard` 或环境变量 YANHEK_WEB_DASHBOARD=1)。
+// 速查页的原生 UI 版(P3)。
 //
 // 结构与网页版一致:标题行(数据截至/设置/刷新)· 登录失效横幅 · 筛选胶囊
 // (来源单选 + 类型多选 + 清除)· 主卡片(最近一项大号倒计时 + 去完成)·
@@ -14,7 +13,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -24,7 +22,33 @@ import (
 	"github.com/egoist/mygo/ui/markdown"
 )
 
-// ---------------- 数据模型(与 /api/data 的 jrow 一一对应) ----------------
+// ---------------- 数据模型 ----------------
+
+// jrow 是 Row 的视图化投影(去掉抓取细节、补上忽略 key / 自动忽略标记)。
+type jrow struct {
+	Course   string
+	Kind     string
+	Platform string // 乐学 / 智慧树
+	Title    string
+	End      string
+	Status   string
+	URL      string
+	Done     bool
+	NoNeed   bool
+	Desc     string
+	Key      string // 忽略标记用:zy#id
+	Auto     bool   // 已过期超 48 小时,自动忽略(不可手动恢复)
+}
+
+func jrows(rs []*Row) []jrow {
+	out := make([]jrow, 0, len(rs))
+	for _, r := range rs {
+		out = append(out, jrow{r.Course, r.Kind, r.Platform, r.Title,
+			r.End.Format(time.RFC3339), r.Status, r.URL, r.Done, r.NoNeed, r.Full,
+			ignoreKey(r.Zy, r.ID), r.AutoIgnored})
+	}
+	return out
+}
 
 type dashRow struct {
 	Course   string
@@ -270,17 +294,7 @@ type dashBackend struct {
 	AutoCheckText func() string
 }
 
-// dashboardBrowserEnabled 速查页是否用网页版(试点期兜底)。
-func dashboardBrowserEnabled() bool {
-	if webDashboardFlag {
-		return true
-	}
-	v := os.Getenv("YANHEK_WEB_DASHBOARD")
-	return v == "1" || strings.EqualFold(v, "true")
-}
-
 // nativeDashReload 原生速查窗口的"重新读快照"入口(登录成功后由登录窗口调用)。
-// 网页版走 Page().Reload();原生版调用它。
 var nativeDashReload func()
 
 func toDashRows(rs []*Row) []dashRow {
@@ -297,7 +311,7 @@ func toDashRows(rs []*Row) []dashRow {
 	return out
 }
 
-// loadDashVM 直接从快照算速查页数据(与 apiData 同一套分组:buildReport)。
+// loadDashVM 直接从快照算速查页数据(与旧 /api/data 同一套分组:buildReport)。
 func loadDashVM() dashVM {
 	snap, err := loadSnapshot()
 	if err != nil {

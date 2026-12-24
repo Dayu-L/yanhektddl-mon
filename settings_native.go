@@ -7,13 +7,9 @@ package main
 // 且逻辑都在 Go 里(settings.go / loginstate.go / autologin.go),换成原生视图
 // 只需要把 HTTP handler 里的那点编排搬到这里,不碰抓取与数据。
 //
-// 兜底:`--web-settings` 或环境变量 YANHEK_WEB_SETTINGS=1 退回原来的网页版
-// 设置窗口(见 shell.go 的 openSettingsWindow),试点期保留。
-
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -77,15 +73,6 @@ type settingsBackend struct {
 	OnRelogin        func() // 「重新登录…」:打开登录向导窗口
 }
 
-// settingsBrowserEnabled 设置窗口是否还是网页版(试点期兜底)。
-func settingsBrowserEnabled() bool {
-	if webSettingsFlag {
-		return true
-	}
-	v := os.Getenv("YANHEK_WEB_SETTINGS")
-	return v == "1" || strings.EqualFold(v, "true")
-}
-
 // ---------------- 生产实现 ----------------
 
 func realSaveSettingsForm(form settingsForm) (SettingsView, error) {
@@ -95,7 +82,7 @@ func realSaveSettingsForm(form settingsForm) (SettingsView, error) {
 		CheckTime:     form.CheckTime,
 		CloseBehavior: form.CloseBehavior,
 		AutoLogin:     form.AutoLogin,
-		SchoolSid:     form.SchoolSid,
+		SchoolSid:     strings.TrimSpace(form.SchoolSid),
 	}
 	next, err := applyCredentials(old, in, form.Password, false)
 	if err != nil {

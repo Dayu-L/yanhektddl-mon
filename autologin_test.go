@@ -2,8 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"strings"
 	"testing"
@@ -246,41 +244,9 @@ func TestAutoLoginStateMessages(t *testing.T) {
 	}
 }
 
-// /api/settings 只读视图:可以告诉前端「有没有存密码」,但不能回显密文。
+// 设置视图:可以告诉界面「有没有存密码」,但不能回显密文。
 // 只用 GET 契约验证:POST 会顺带同步计划任务(安装/删除真实任务),
 // 不适合在单测里跑。
-func TestSettingsViewAPIExposesNoCipher(t *testing.T) {
-	srv := httptest.NewServer(newMux())
-	defer srv.Close()
-
-	resp, err := http.Get(srv.URL + "/api/settings")
-	if err != nil {
-		t.Fatalf("GET /api/settings 失败:%v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		t.Fatalf("GET /api/settings 状态码 = %d", resp.StatusCode)
-	}
-	var got map[string]interface{}
-	if err := json.NewDecoder(resp.Body).Decode(&got); err != nil {
-		t.Fatalf("解析设置视图失败:%v", err)
-	}
-	if _, bad := got["password_enc"]; bad {
-		t.Error("设置接口不应回显密码密文")
-	}
-	if _, bad := got["password"]; bad {
-		t.Error("设置接口不应回显密码")
-	}
-	if _, ok := got["has_password"]; !ok {
-		t.Error("设置接口应告知 has_password(前端据此显示「已保存」)")
-	}
-	for _, k := range []string{"auto_login", "school_sid"} {
-		if _, ok := got[k]; !ok {
-			t.Errorf("设置接口缺少字段 %s", k)
-		}
-	}
-}
-
 // TestAutoLoginProbeLive 真实打开乐学首页,验证 loginProbeJS 能认出「登录表单」
 // 或「已登录」。要联网,默认跳过:
 //

@@ -1,7 +1,6 @@
 package main
 
 import (
-	_ "embed"
 	"encoding/json"
 	"errors"
 	"os"
@@ -12,10 +11,6 @@ import (
 )
 
 // settings.html 打入 exe:设置页(自动巡检、关闭窗口行为)
-//
-//go:embed web/settings.html
-var settingsHTML string
-
 const (
 	closeBehaviorTray = "tray" // 关闭窗口 -> 服务留在托盘
 	closeBehaviorExit = "exit" // 关闭窗口 -> 退出程序

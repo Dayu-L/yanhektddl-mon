@@ -8,7 +8,7 @@
 
 ```
 yanhektddl-mon/
-├─ main.go               # 入口:参数分发;go:embed web/ 页面
+├─ main.go               # 入口:参数分发(CLI/桌面模式)
 ├─ browser.go / js.go    # 抓取:chromedp 驱动系统 Edge;平台接口 JS 片段
 ├─ eclass_http.go        # 乐学纯 HTTP 采集(深扫不开浏览器)
 ├─ session_jar.go        # 两平台共用的加密 cookie 罐(CAS/Keycloak 层也存)
@@ -16,11 +16,12 @@ yanhektddl-mon/
 ├─ zhihuishu_share.go    # 智慧树共享课:recruitId 编码、Go 侧 HTTP、网关预热
 ├─ normalize.go          # 数据归一:三路来源的 end/id/kind/status/url 抹平成同一套
 ├─ report.go / types.go  # 数据模型、临期分组规则、Markdown/CSV 报告
-├─ server.go             # 页面与 /api/* 路由(经 mygo 自定义协议 mygo:// 提供,不开端口)
+├─ refresh.go            # 全量刷新状态机(startRefresh/refreshRunning/loginRequired)
 ├─ shell.go / tray.go    # 桌面外壳:窗口/托盘/单实例/关闭行为(mygo)
-├─ settings_native.go    # 设置窗口的原生 UI 版(mygo/ui);--web-settings 退回网页版
-├─ login_native.go       # 登录向导的原生 UI 版(mygo/ui);--web-login 退回网页版
-├─ dashboard_native.go   # 速查页的原生 UI 版(mygo/ui);--web-dashboard 退回网页版
+├─ settings_native.go    # 设置窗口(原生 UI,mygo/ui)
+├─ login_native.go       # 登录向导窗口(原生 UI)
+├─ dashboard_native.go   # 速查窗口(原生 UI)
+├─ icons_native.go       # 内联 SVG 图标(ui.Icon/ui.Image)
 ├─ htmlmd.go             # 作业要求 HTML → Markdown(给 ui/markdown 渲染)
 ├─ automation_e2e.go     # 仅 -tags e2e 构建时链接 mygo automation 插件
 ├─ login.go              # 首次登录向导
@@ -30,7 +31,6 @@ yanhektddl-mon/
 ├─ loginstate.go         # 三路数据源登录态记录(login_status.json)+ 设置页「检查登录状态」
 ├─ platform_windows.go   # Win32 适配:控制台/DPI/错误弹框/子进程隐藏(纯 syscall,禁止引入 CGO)
 ├─ platform_other.go     # 非 Windows 占位
-├─ web/                  # dashboard.html / login.html / settings.html / app.css(三页共用样式,构建时嵌入 exe)
 ├─ assets/               # app.ico(托盘与 exe 图标)
 ├─ installer/            # installer.iss + build-installer.ps1(输出 dist/ 安装包)
 ├─ scripts/              # 便携版 bat(GBK 编码!勿转 UTF-8)
@@ -56,9 +56,6 @@ go build -trimpath -ldflags "-s -w -X main.version=<版本>" -o build/yanhektddl
 ./yanhektddl.exe --from-json           # 不联网,用 ddl_data.json 离线复算报告
 ./yanhektddl.exe                       # 桌面模式;异常看同目录 server.log
 ./build/yanhektddl.exe --settings      # 桌面模式,直接开(原生)设置窗口
-./build/yanhektddl.exe --settings --web-settings   # 设置窗口退回网页版(试点期兜底)
-./build/yanhektddl.exe --web-login                  # 登录向导退回网页版(首次运行空目录可测)
-./build/yanhektddl.exe --web-dashboard              # 速查页退回网页版
 go test -short -run "TestSettingsNative|TestLoginNative|TestDash|TestHTMLToMarkdown|TestRoleOfURL|TestNavDecision" -v .   # 无窗口 UI/窗口逻辑测试
 go test -run TestDashNativeGolden .                     # 速查页像素回归(基准 testdata/dashboard.png)
 MYGO_UPDATE_GOLDEN=1 go test -run TestDashNativeGolden .   # 改样式/换字体后重生成基准(失败会留 .got.png)
@@ -67,39 +64,32 @@ Get-Content server.log -Tail 20         # 服务是否存活/窗口与托盘日�
 ./installer/build-installer.ps1        # 产出 dist/yanhektddl-setup-<版本>.exe
 ```
 
-常见排错:抓取失败先看 `server.log`;"chrome failed to start" 多为 profile 锁残留,程序已内置清锁重试,仍失败就杀掉命令行含 `browser_profile` 的 msedge 进程后重试。窗口打不开/一片空白时先看日志有没有「未检测到 Microsoft Edge WebView2 运行时」。
+常见排错:抓取失败先看 `server.log`;"chrome failed to start" 多为 profile 锁残留,程序已内置清锁重试,仍失败就杀掉命令行含 `browser_profile` 的 msedge 进程后重试。窗口异常先看 `server.log` 里「已打开…窗口(原生 UI)」与窗口关闭日志。
 
 桌面外壳(mygo)约定:
 
-- 窗口、托盘、单实例、关闭行为都在 `shell.go` / `tray.go`,页面与 `/api/*` 仍由
-  `server.go` 的 `newMux()` 提供,**但通过 `mygo.Protocol.Handle("mygo", newMux())`
-  走自定义协议,不监听端口**。不要为了"方便调试"再把 HTTP 服务加回来。
+- 三个窗口(速查 `dashboard_native.go` / 设置 `settings_native.go` / 登录 `login_native.go`)
+  都是**原生 UI**(`mygo/ui`),**没有网页、没有本地端口、不依赖 WebView2**;
+  `web/` 与 `server.go` 已在 P4 清理时删除,不要为了"方便"再把 HTML 页面或 HTTP 服务加回来。
+- 窗口角色:`roleDashboard` / `roleSettings` / `roleLogin`,同类窗口唯一;新增窗口入口
+  一律走 `openWindow` / `openSettingsWindow` / `openLoginWindow`(内部按角色查,
+  已存在则前置)。还没有快照时 `openWindow()` 会转去开登录窗口。
 - "关闭窗口是否退出"只由窗口回调判定(`watchWindow`):`留在托盘` = `OnClose` 拦成
   `Hide()`,`关闭即退出` = 放行关闭并在最后一个窗口消失后 `quitApp()`。
-  不要再引入 SSE 长连接计数或 Watchdog(WebView2 还会缓冲长连接响应)。
+  不要再引入 SSE 长连接计数或 Watchdog。
 - `--quit` / 二次启动都走 mygo 的单实例通道(`RequestSingleInstanceLock` +
-  `OnSecondInstance`),没有 `/api/quit`、`/api/open` 这类端口接口。
-- 外站链接由 `keepAppNavigation` 交给系统浏览器;窗口只停在本程序自己的页面上。
-- **窗口角色 = 当前页面**(`roleOfURL`),不是"谁创建的":页面之间是窗口内
-  普通导航,任何按创建意图记账的写法都会漂移。新增窗口入口一律走
-  `openWindow` / `openSettingsWindow`(内部按角色查,已存在则前置),
-  同类页面只能有一个窗口;`/login` 是临时页,不参与去重。
-- 程序自己关窗口用 `dismissWindow`(`Destroy`),不要用 `Close`:后者会走
-  `OnClose`,在"留在托盘"模式下会被拦成 `Hide`,窗口关不掉、角色表也清不干净。
-  细节与实机验证见 `docs/window-dedupe-fix.md`。
-- 三个窗口(速查 `dashboard_native.go` / 设置 `settings_native.go` / 登录 `login_native.go`)
-  都已是**原生 UI**(`mygo/ui`);网页版保留 `--web-dashboard` / `--web-settings` /
-  `--web-login` 三个兜底开关(对应环境变量 `YANHEK_WEB_*` =1)。
-  窗口角色:`roleDashboard` / `roleSettings` / `roleLogin`,同类窗口唯一;
-  还没有快照时 `openWindow()` 会转去开登录窗口。
-- 原生 UI 布局两个坑:`s.NoWrap` 只不折行不截断,单行省略要用 `s.SingleLine(true)`;
-  `Grow(1)` 的列要加 `s.MinWidth(0)` 才会收缩(否则长标题把整列撑出窗口)。
-  自定义底色的按钮必须成对声明 `s.Hover/s.Pressed` 的 Background+TextColor(见 §8 文档)。
-  原生视图的约定:交互元素带稳定 `Key`(给无障碍/automation/e2e);长任务走 goroutine +
-  `ctx.Post` 回主线程,别阻塞按钮回调;视图测试用 `ui.NewTester`(`settings_native_test.go`
-  用 fake backend,不碰磁盘不起浏览器);改完跑 `build/spike-native/bin/mygo.exe vet .`
-  (本机工具,未入库)与 `-tags e2e` 的 automation 真窗口检查。评估与 P1 记录见
-  `docs/native-ui-feasibility.md`。日志里出现 "[智慧树] 未登录或会话失效" 说明该数据源没登记:`--fetch --visible` 或登录向导会依次给乐学(必需)→智慧树(可选)两次登录机会,已登录的会自动跳过提示;不登录只是少一个数据源。
+  `OnSecondInstance`),没有任何端口接口。
+- 程序自己关窗口用 `dismissWindow`(`Destroy`),不要用 `Close`:后者会走 `OnClose`,
+  在"留在托盘"模式下会被拦成 `Hide`,窗口关不掉、角色表也清不干净。
+- 原生 UI 布局三个坑:`s.NoWrap` 只不折行不截断,单行省略要用 `s.SingleLine(true)`;
+  `Grow(1)` 的列要加 `s.MinWidth(0)` 才会收缩(否则长标题把整列撑出窗口);
+  自定义底色的按钮必须成对声明 `s.Hover/s.Pressed` 的 Background+TextColor。
+- 原生视图约定:交互元素带稳定 `Key`(给无障碍/automation/e2e);长任务走 goroutine +
+  `ctx.Post` 回主线程,别阻塞按钮回调;视图测试用 `ui.NewTester`(fake backend,
+  不碰磁盘不起浏览器);像素回归 `TestDashNativeGolden`(改样式后
+  `MYGO_UPDATE_GOLDEN=1 go test -run TestDashNativeGolden .`);改完跑
+  `build/spike-native/bin/mygo.exe vet .`(本机工具,未入库)与 `-tags e2e` 的
+  automation 真窗口检查。评估与实施记录见 `docs/native-ui-feasibility.md`。
 
 ## Git 操作规范
 
@@ -168,7 +158,7 @@ gh release upload v0.4.1 dist\yanhektddl-setup-0.4.1.exe -R Dayu-L/yanhektddl-mo
 
 自动登录默认开(`defaultSettings`),但 `AutoLogin=true` 并不等于会动手:真正的开关是
 `autoLoginCreds()` 有没有凭据。所以 `normalizeSettings` **不校验**"勾了自动登录却没填凭据"
-—— 否则新装用户连检测时间都存不下去。首次运行向导(login.html 的「推荐:用学号密码自动登录」)
+—— 否则新装用户连检测时间都存不下去。首次运行向导(登录窗口的「推荐:用学号密码自动登录」)
 是收集凭据的主入口,设置页是补填入口。
 
 自动登录被拒(账号密码不对)会落盘到 `autologin_state.json` 并按次数指数退避

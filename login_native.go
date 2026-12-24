@@ -1,7 +1,6 @@
 package main
 
-// 登录向导的原生 UI 版(P2)。网页版 web/login.html 留作兜底
-// (`--web-login` 或 YANHEK_WEB_LOGIN=1)。
+// 登录向导的原生 UI 版(P2)。
 //
 // 流程与网页版一致:
 //  1. 点「开始登录」:先存学号密码(两项都填才启用自动登录,存不下就退回网页登录);
@@ -11,7 +10,6 @@ package main
 
 import (
 	"fmt"
-	"os"
 	"strings"
 	"time"
 
@@ -40,15 +38,6 @@ type loginBackend struct {
 	Status        func() loginRunVM
 	OpenSettings  func()
 	OpenDashboard func()
-}
-
-// loginBrowserEnabled 登录向导是否用网页版(试点期兜底)。
-func loginBrowserEnabled() bool {
-	if webLoginFlag {
-		return true
-	}
-	v := os.Getenv("YANHEK_WEB_LOGIN")
-	return v == "1" || strings.EqualFold(v, "true")
 }
 
 // ---------------- 生产实现 ----------------
@@ -135,14 +124,9 @@ func realLoginBackend(fromBanner bool) *loginBackend {
 		OpenSettings: openSettingsWindow,
 		OpenDashboard: func() {
 			openWindow()
-			// 速查窗口若已开着:重新加载一次,让新抓到的数据立刻出现
-			// (网页版走 Page().Reload(),原生版走 nativeDashReload)
-			if w := windowFor(roleDashboard); w != nil {
-				if p := w.Page(); p != nil {
-					p.Reload()
-				} else if nativeDashReload != nil {
-					nativeDashReload()
-				}
+			// 速查窗口若已开着:让它重读快照,新抓到的数据立刻出现
+			if nativeDashReload != nil {
+				nativeDashReload()
 			}
 		},
 	}
@@ -394,32 +378,6 @@ func openLoginWindow(fromBanner bool) {
 	if w := windowFor(roleLogin); w != nil {
 		focusWindow(w)
 		logger.Printf(">> 登录窗口已存在,已切换到前台")
-		return
-	}
-	if loginBrowserEnabled() {
-		url := "/login"
-		if fromBanner {
-			url = "/login?from=banner"
-		}
-		width, height := defaultWindowSize(640, 720)
-		w := mygo.NewWindow(mygo.WindowOptions{
-			Title:           "登录 · " + appTitle,
-			URL:             url,
-			Width:           width,
-			Height:          height,
-			MinWidth:        520,
-			MinHeight:       480,
-			StateKey:        roleLogin.stateKey(),
-			BackgroundColor: shellBgColor,
-		})
-		keepAppNavigation(w)
-		watchWindow(w, roleLogin)
-		adoptRole(w, roleLogin)
-		if w.IsDestroyed() {
-			return
-		}
-		fitOnScreen(w)
-		logger.Printf(">> 已打开登录窗口(网页版)")
 		return
 	}
 	be := realLoginBackend(fromBanner)
