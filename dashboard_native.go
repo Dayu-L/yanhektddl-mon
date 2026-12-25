@@ -294,7 +294,6 @@ type dashBackend struct {
 	OpenURL       func(url string)
 	OpenSettings  func()
 	OpenLogin     func(fromBanner bool)
-	AutoCheckText func() string
 }
 
 // nativeDashReload 原生速查窗口的"重新读快照"入口:登录成功/刷新落盘新快照后
@@ -392,13 +391,6 @@ func realDashBackend() *dashBackend {
 		},
 		OpenSettings: openSettingsWindow,
 		OpenLogin:    func(fromBanner bool) { openLoginWindow(fromBanner) },
-		AutoCheckText: func() string {
-			st := currentSettings()
-			if st.AutoCheck {
-				return "每天 " + st.CheckTime + " 自动巡检"
-			}
-			return "自动巡检已关闭"
-		},
 	}
 }
 
@@ -467,7 +459,6 @@ func dashboardNativeView(be *dashBackend) {
 	}
 	zhsReq := ui.NewSignal(zhsIssue())
 	zhsStarting := ui.NewSignal(false)
-	autoText := be.AutoCheckText()
 
 	// 每秒跳一次倒计时
 	var tick func()
@@ -958,16 +949,6 @@ func dashboardNativeView(be *dashBackend) {
 							}, func() {
 								ui.Column().Style(dashCard).Children(func() {
 									ui.Text("当前筛选下没有任务").Style(s.Of(s.FontSize(18), s.FontWeight(s.Bold)))
-									ui.Text(func() string {
-										var cond []string
-										if p := plat.Get(); p != "all" {
-											cond = append(cond, p)
-										}
-										if ks := kinds.Get(); len(ks) > 0 {
-											cond = append(cond, strings.Join(ks, " / "))
-										}
-										return "筛选条件:" + strings.Join(cond, " · ") + "。换个条件,或点上方「清除筛选」看全部。"
-									}).Style(s.Of(s.FontSize(13), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5)))
 								})
 							}, func() {
 								// 2) 有最近一项 -> hero;没有 -> 全部完成
@@ -1026,24 +1007,10 @@ func dashboardNativeView(be *dashBackend) {
 												}
 											})
 										})
-										ui.Show(func() bool {
-											hr, ok := heroOf(filtered())
-											if !ok {
-												return false
-											}
-											return heroUrgentOthers(filtered(), hr) > 0
-										}, func() {
-											ui.Text(func() string {
-												hr, _ := heroOf(filtered())
-												return fmt.Sprintf("另有 %d 项也在 3 天内截止,见下方列表", heroUrgentOthers(filtered(), hr))
-											}).Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted)))
-										})
 									})
 								}, func() {
 									ui.Column().Style(dashCard).Children(func() {
 										ui.Text("全部任务已完成").Style(s.Of(s.FontSize(20), s.FontWeight(s.Bold)))
-										ui.Text("下次巡检发现新任务会自动出现在这里").
-											Style(s.Of(s.FontSize(13), s.TextColor(s.Palette.TextMuted)))
 									})
 								})
 							})
@@ -1076,23 +1043,9 @@ func dashboardNativeView(be *dashBackend) {
 					})
 				})
 
-				ui.Text("乐学 × 智慧树 · 数据来自平台官方接口 · " + autoText + ",也可随时手动刷新").
-					Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted)))
 			})
 		})
 	})
-}
-
-// heroUrgentOthers 「另有 N 项也在 3 天内截止」里的 N(hero 不在 urgent 里时就是 urgent 全量)。
-func heroUrgentOthers(d dashVM, hero dashRow) int {
-	n := len(d.Urgent)
-	for _, r := range d.Urgent {
-		if r.Key == hero.Key {
-			n--
-			break
-		}
-	}
-	return n
 }
 
 // openNativeDashboardWindow 打开原生 UI 的速查窗口(角色仍是 roleDashboard)。

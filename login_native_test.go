@@ -101,15 +101,13 @@ func TestLoginNativeViewRenders(t *testing.T) {
 
 	for _, want := range []string{
 		"延河课堂", "DDL", "设置",
-		"登录乐学账号", "首次使用需要准备一次登录凭据。所有信息只保存在本机,不会上传。",
+		"登录乐学账号", "登录一次,之后自动抓取课程与作业;所有信息只保存在本机。",
 		"推荐:用学号密码自动登录", "以后全自动",
 		"学号", "统一身份认证密码",
-		"点击下方「开始登录」", "填了上面两项时先自动登录;需要验证码才弹窗口",
-		"在窗口里完成北理工统一身份认证", "支持 i北理 APP 扫码 / 通行密钥 / 短信验证码",
-		"可选:登录智慧树在线学堂(微信扫码 / 手机号)", "只为抓取智慧课程的作业测试 / 考试 / 话题讨论,跳过也不影响乐学",
-		"不用做别的,等它自动完成", "登录成功后自动抓取课程与作业,通常不到一分钟",
+		"点击下方「开始登录」",
+		"在窗口里完成北理工统一身份认证",
+		"可选:登录智慧树在线学堂(微信扫码 / 手机号)",
 		"开始登录",
-		"会话与(可选的)登录凭据都只保存在本机;不填凭据时程序不接触你的密码。",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("缺少文本 %q;屏幕上的文本:%v", want, tt.Texts())
@@ -123,7 +121,7 @@ func TestLoginNativeViewRenders(t *testing.T) {
 func TestLoginNativeViewBannerSubtitle(t *testing.T) {
 	f := &fakeLoginBackend{fromBanner: true}
 	tt := newLoginTester(t, f)
-	if !tt.HasText("登录状态已失效,请重新登录一次。数据仍然都保存在本机,不会上传。") {
+	if !tt.HasText("登录状态已失效,请重新登录一次。") {
 		t.Errorf("从横幅进来应显示失效副标题:%v", tt.Texts())
 	}
 }
@@ -131,7 +129,7 @@ func TestLoginNativeViewBannerSubtitle(t *testing.T) {
 func TestLoginNativeViewHasCredHint(t *testing.T) {
 	f := &fakeLoginBackend{hasCred: true, sid: "1120231337"}
 	tt := newLoginTester(t, f)
-	if !tt.HasText("已保存学号和密码:直接点「开始登录」即可,会话过期时也会自动登录。要换密码就改上面的密码框。") {
+	if !tt.HasText("已保存学号和密码:直接点「开始登录」即可。") {
 		t.Errorf("已保存凭据时应换提示语:%v", tt.Texts())
 	}
 	// beta.15 起 tt.Texts() 也列出输入框内容:学号应预填
@@ -229,7 +227,7 @@ func TestLoginNativeViewPartialCreds(t *testing.T) {
 	}
 	waitFor(t, tt, func() bool { _, starts := f.counts(); return starts == 1 })
 	tt.Frame()
-	if !tt.HasText("只填了一项,这次按网页登录走;两项都填才会启用自动登录。") {
+	if !tt.HasText("只填了一项,本次按网页登录走。") {
 		t.Errorf("应提示只填了一项:%v", tt.Texts())
 	}
 	if !tt.HasText("正在等待登录 —— 请在弹出的 Edge 窗口里完成统一身份认证(扫码或短信均可)。") {

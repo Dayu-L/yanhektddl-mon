@@ -133,10 +133,10 @@ func realLoginBackend(fromBanner bool) *loginBackend {
 // ---------------- 视图 ----------------
 
 const (
-	loginSubDefault = "首次使用需要准备一次登录凭据。所有信息只保存在本机,不会上传。"
-	loginSubBanner  = "登录状态已失效,请重新登录一次。数据仍然都保存在本机,不会上传。"
-	credsHintNew    = "填了这两项,以后会话过期时程序会自己登录,不用再扫码。密码用 Windows DPAPI 加密后保存在本机,不上传。不填也行 —— 下面按网页登录/扫码走,同样能用。"
-	credsHintSaved  = "已保存学号和密码:直接点「开始登录」即可,会话过期时也会自动登录。要换密码就改上面的密码框。"
+	loginSubDefault = "登录一次,之后自动抓取课程与作业;所有信息只保存在本机。"
+	loginSubBanner  = "登录状态已失效,请重新登录一次。"
+	credsHintNew    = "填了以后会话过期会自动登录;不填也可以扫码登录。密码加密保存在本机。"
+	credsHintSaved  = "已保存学号和密码:直接点「开始登录」即可。"
 )
 
 func orDefault(v, d string) string {
@@ -154,16 +154,13 @@ func loginField(label string, build func()) {
 	})
 }
 
-func stepLine(no, title, desc string) {
-	ui.Row().Style(s.Of(s.Align(s.Start), s.Gap(12))).Children(func() {
+func stepLine(no, title string) {
+	ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(12))).Children(func() {
 		ui.Column().Style(s.Of(s.Width(26), s.Height(26), s.Radius(999), s.Align(s.Center),
 			s.Justify(s.Center), s.BorderWidth(1), s.BorderColor(s.Palette.Border))).Children(func() {
 			ui.Text(no).Style(s.Of(s.FontSize(12), s.FontWeight(s.Semibold), s.TextColor(s.Palette.TextMuted)))
 		})
-		ui.Column().Style(s.Of(s.Grow(1), s.Gap(2))).Children(func() {
-			ui.Text(title).Style(s.Of(s.FontSize(14), s.FontWeight(s.Semibold)))
-			ui.Text(desc).Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.LineHeight(1.5)))
-		})
+		ui.Text(title).Style(s.Of(s.FontSize(14), s.FontWeight(s.Semibold), s.Grow(1)))
 	})
 }
 
@@ -253,7 +250,7 @@ func loginNativeView(be *loginBackend) {
 				if enabled {
 					credHint.Set(credsHintSaved)
 				} else if partial {
-					credHint.Set("只填了一项,这次按网页登录走;两项都填才会启用自动登录。")
+					credHint.Set("只填了一项,本次按网页登录走。")
 				}
 				pwd.Set("")
 				if err := be.Start(); err != nil {
@@ -321,10 +318,9 @@ func loginNativeView(be *loginBackend) {
 
 					// 步骤
 					ui.Column().Style(s.Of(s.Gap(10))).Children(func() {
-						stepLine("1", "点击下方「开始登录」", "填了上面两项时先自动登录;需要验证码才弹窗口")
-						stepLine("2", "在窗口里完成北理工统一身份认证", "支持 i北理 APP 扫码 / 通行密钥 / 短信验证码")
-						stepLine("3", "可选:登录智慧树在线学堂(微信扫码 / 手机号)", "只为抓取智慧课程的作业测试 / 考试 / 话题讨论,跳过也不影响乐学")
-						stepLine("4", "不用做别的,等它自动完成", "登录成功后自动抓取课程与作业,通常不到一分钟")
+						stepLine("1", "点击下方「开始登录」")
+						stepLine("2", "在窗口里完成北理工统一身份认证")
+						stepLine("3", "可选:登录智慧树在线学堂(微信扫码 / 手机号)")
 					})
 
 					// 主按钮
@@ -360,8 +356,6 @@ func loginNativeView(be *loginBackend) {
 						})
 					})
 
-					ui.Text("会话与(可选的)登录凭据都只保存在本机;不填凭据时程序不接触你的密码。").
-						Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted)))
 				})
 			})
 		})

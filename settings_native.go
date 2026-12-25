@@ -69,7 +69,6 @@ type settingsBackend struct {
 	LoginState       func() loginVM
 	StartCheck       func() (loginVM, error)
 	StartSourceLogin func(key string) (loginVM, error)
-	OnBack           func()
 	OnRelogin        func() // 「重新登录…」:打开登录向导窗口
 }
 
@@ -412,11 +411,6 @@ func settingsNativeView(be *settingsBackend) {
 		// 顶栏(固定)
 		ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(10))).Children(func() {
 			ui.Text("设置").Style(s.Of(s.FontSize(24), s.FontWeight(s.Bold), s.Grow(1)))
-			ui.Button("← 返回速查窗口").Key("back").OnClick(func() {
-				if be.OnBack != nil {
-					go be.OnBack()
-				}
-			})
 		})
 		// 中段可滚动:窗口矮的时候卡片可以滚
 		ui.ScrollView().Style(s.Of(s.Grow(1), s.Gap(12))).Children(func() {
@@ -425,7 +419,6 @@ func settingsNativeView(be *settingsBackend) {
 				ui.Row().Style(s.Of(s.Align(s.Start), s.Gap(10))).Children(func() {
 					ui.Column().Style(s.Of(s.Grow(1), s.Gap(4))).Children(func() {
 						ui.Text("登录状态").Style(stNativeLabel)
-						ui.Text("指程序自己保存的会话,与日常 Edge 无关;查出未登录时该行会给出「登录」按钮。").Style(stNativeHint)
 					})
 					ui.Show(func() bool { return login.Get().Checking }, func() {
 						ui.Spinner().Style(s.Of(s.Width(18), s.Height(18)))
@@ -465,7 +458,7 @@ func settingsNativeView(be *settingsBackend) {
 							ui.Text(func() string {
 								v := lookupSource(m.Key)
 								if !v.Rated {
-									return "未检查过 · 点「检查登录状态」获取最新结论"
+									return "未检查过"
 								}
 								why := v.Why
 								if why == "" {
@@ -542,7 +535,6 @@ func settingsNativeView(be *settingsBackend) {
 					ui.Text("检测时间").Style(s.Of(s.FontSize(13), s.FontWeight(s.Medium)))
 					ui.TimeInput(checkTime).Label("检测时间").Key("time-check").Style(s.Of(s.Width(110))).
 						Disabled(func() bool { return !autoCheck.Get() })
-					ui.Text("由 Windows 计划任务执行,程序没打开也会按时检测。").Style(stNativeMuted)
 				})
 			})
 
@@ -551,8 +543,7 @@ func settingsNativeView(be *settingsBackend) {
 				ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(12))).Children(func() {
 					ui.Column().Style(s.Of(s.Grow(1), s.Gap(4))).Children(func() {
 						ui.Text("自动登录(推荐)").Style(stNativeLabel)
-						ui.Text("会话失效时用保存的学号密码自动完成统一身份认证,不用再弹窗等你点。" +
-							"填了学号密码才生效;遇到图形验证码或二次验证会停下,把窗口交给你。").Style(stNativeHint)
+						ui.Text("填了学号密码才生效;遇到图形验证码或二次验证会停下,把窗口交给你。").Style(stNativeHint)
 					})
 					ui.Switch(autoLogin, "").Label("自动登录开关").Key("switch-autologin")
 				})
@@ -579,12 +570,10 @@ func settingsNativeView(be *settingsBackend) {
 							Disabled(func() bool { return !autoLogin.Get() }).
 							Label("统一身份认证密码").Key("pwd").
 							Style(s.Of(s.Width(s.Fill)))
-						ui.Text(func() string {
-							if hasPwd.Get() {
-								return "已保存密码(留空则沿用);要换密码直接填写。"
-							}
-							return "密码用 Windows DPAPI 加密后保存在本机 settings.json,不上传;换机器需要重填。"
-						}).Style(stNativeHint)
+						ui.Show(func() bool { return !hasPwd.Get() }, func() {
+							ui.Text("密码加密保存在本机,不上传;换机器需要重填。").
+								Style(stNativeHint)
+						})
 					})
 					ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(10))).Children(func() {
 						ui.Button(func() string {
@@ -628,13 +617,6 @@ func settingsNativeView(be *settingsBackend) {
 // 位置大小通用)。角色仍是 roleSettings:关窗口/去重/托盘行为都走既有路径。
 func openNativeSettingsWindow() {
 	be := realSettingsBackend()
-	var win *mygo.Window
-	be.OnBack = func() {
-		openWindow()
-		if win != nil {
-			dismissWindow(win)
-		}
-	}
 	width, height := defaultWindowSize(780, 780)
 	w := mygo.NewWindow(mygo.WindowOptions{
 		Title:           "设置 · " + appTitle,
@@ -646,7 +628,6 @@ func openNativeSettingsWindow() {
 		BackgroundColor: shellBgColor,
 		Content:         ui.View(func() { settingsNativeView(be) }),
 	})
-	win = w
 	watchWindow(w, roleSettings)
 	adoptRole(w, roleSettings)
 	if w.IsDestroyed() {

@@ -22,7 +22,6 @@ type fakeSettingsBackend struct {
 	testForms    []settingsForm
 	checkCalls   int
 	sourceCalls  []string
-	backCalls    int
 	reloginCalls int
 }
 
@@ -73,11 +72,6 @@ func (f *fakeSettingsBackend) backend() *settingsBackend {
 			defer f.mu.Unlock()
 			f.sourceCalls = append(f.sourceCalls, key)
 			return f.login, nil
-		},
-		OnBack: func() {
-			f.mu.Lock()
-			f.backCalls++
-			f.mu.Unlock()
 		},
 		OnRelogin: func() {
 			f.mu.Lock()
@@ -142,7 +136,6 @@ func TestSettingsNativeViewRenders(t *testing.T) {
 		"上次检查完成",
 		"自动检测", "检测时间",
 		"自动登录(推荐)", "学号", "统一身份认证密码", "立即测试",
-		"已保存密码(留空则沿用);要换密码直接填写。",
 		"关闭窗口时", "最小化到托盘", "退出程序",
 		"保存设置", "延河课堂 DDL v" + version,
 		// beta.15 起 tt.Texts() 也列出输入框内容:学号应预填
@@ -331,19 +324,6 @@ func TestSettingsNativeViewSourceLogin(t *testing.T) {
 	if got != sourceZhs {
 		t.Errorf("应只给未登录的智慧树开登录,得到 %q", got)
 	}
-}
-
-func TestSettingsNativeViewBack(t *testing.T) {
-	f := sampleFake()
-	tt := newSettingsTester(t, f)
-	if err := tt.Click("← 返回速查窗口"); err != nil {
-		t.Fatal(err)
-	}
-	waitFor(t, tt, func() bool {
-		f.mu.Lock()
-		defer f.mu.Unlock()
-		return f.backCalls == 1
-	})
 }
 
 // 登录状态卡里的「重新登录…」:打开登录向导窗口(由调用方编排)。

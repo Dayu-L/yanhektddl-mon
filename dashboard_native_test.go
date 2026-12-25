@@ -76,7 +76,6 @@ type fakeDash struct {
 	loginRequired bool
 	zhsIssue      string
 	refreshing    bool
-	autoText      string
 
 	refreshStartCalls int
 	ignoreCalls       []dashIgnoreCall
@@ -92,7 +91,7 @@ type fakeDash struct {
 }
 
 func newFakeDash() *fakeDash {
-	return &fakeDash{vm: sampleDashVM(), autoText: "每天 09:00 自动巡检"}
+	return &fakeDash{vm: sampleDashVM()}
 }
 
 func (f *fakeDash) backend() *dashBackend {
@@ -155,7 +154,6 @@ func (f *fakeDash) backend() *dashBackend {
 			f.loginFromBanner = fromBanner
 			f.mu.Unlock()
 		},
-		AutoCheckText: func() string { return f.autoText },
 	}
 }
 
@@ -198,7 +196,7 @@ func TestDashNativeRenders(t *testing.T) {
 		"来源", "全部 15", "乐学 14", "智慧树 1",
 		"类型", "作业 13", "话题讨论 1", "考试/测验 1",
 		// hero:最近一项(紧急作业,还剩 2 时 0 分)
-		"02:00:", "紧急作业", "另有 1 项也在 3 天内截止,见下方列表", "去完成",
+		"02:00:", "紧急作业", "去完成",
 		// 分组
 		"已过期未提交", "3 天内截止 2 项", "7 天内截止 1 项", "更远期任务 7 项",
 		"提交状态未知", "已忽略 2 项", "已完成 1 项",
@@ -206,7 +204,6 @@ func TestDashNativeRenders(t *testing.T) {
 		"过期作业", "剩 2时0分", "剩 1天0时", "话题讨论A", "周测", "已完成作业", "忽略的作业",
 		"课程A", "课程A · 作业",
 		// 页脚
-		"乐学 × 智慧树 · 数据来自平台官方接口 · 每天 09:00 自动巡检,也可随时手动刷新",
 	} {
 		if !tt.HasText(want) {
 			t.Errorf("缺少文本 %q;texts=%v", want, tt.Texts())
@@ -288,8 +285,8 @@ func TestDashNativeFilterPlatAndEmptyState(t *testing.T) {
 	if !tt.HasText("当前筛选下没有任务") {
 		t.Errorf("筛选为空时应给空态;texts=%v", tt.Texts())
 	}
-	if !tt.HasText("筛选条件:乐学 · 话题讨论。") {
-		t.Errorf("空态应说明筛选条件;texts=%v", tt.Texts())
+	if tt.HasText("筛选条件:") {
+		t.Errorf("空态不应再显示多余的筛选说明小字;texts=%v", tt.Texts())
 	}
 	mustClick(t, tt, "清除筛选")
 	tt.Advance(20 * time.Millisecond)
@@ -600,27 +597,6 @@ func TestDashFmt(t *testing.T) {
 	}
 	if got := dashFmtLive(-time.Second); got != "已过期" {
 		t.Errorf("dashFmtLive = %q", got)
-	}
-}
-
-func TestHeroUrgentOthers(t *testing.T) {
-	d := sampleDashVM()
-	hero, ok := dashRow{}, false
-	for _, r := range d.Urgent {
-		if r.Key == "u1" {
-			hero, ok = r, true
-		}
-	}
-	if !ok {
-		t.Fatal("样例里应有 u1")
-	}
-	if n := heroUrgentOthers(d, hero); n != 1 {
-		t.Errorf("hero 在 urgent 里时另有 1 项,得到 %d", n)
-	}
-	// hero 不在 urgent 里(比如筛到只有 week):urgent 全量算
-	other := d.Week[0]
-	if n := heroUrgentOthers(d, other); n != 2 {
-		t.Errorf("hero 不在 urgent 里时应有 2 项,得到 %d", n)
 	}
 }
 
