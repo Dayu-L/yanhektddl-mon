@@ -276,6 +276,21 @@ func TestZhsProbeUnauthenticated(t *testing.T) {
 	t.Logf("智慧树登录探测:已登录=%v", ok)
 }
 
+// 智慧树网关未登录时可能是 HTTP 200 + code 403/未登录(或登录页 HTML),
+// 必须归到 errZhsNotLoggedIn,不能被解析成「空列表、已登录」。
+func TestZhsAuthFailureClassification(t *testing.T) {
+	for _, why := range []string{"HTTP 401", "HTTP 403", "not-json", "login-page", "未登录", "登录失效", "登录已过期"} {
+		if !zhsAuthFailure(why) {
+			t.Errorf("%q 应判为未登录/会话失效", why)
+		}
+	}
+	for _, why := range []string{"no-sdk", "网络超时", "no-list"} {
+		if zhsAuthFailure(why) {
+			t.Errorf("%q 不应判为未登录", why)
+		}
+	}
+}
+
 // 纯 HTTP 登录探测的判定口径:只看 login/isLogin 的 rt 字段。
 // 实测带有效 CAS cookie 时 {"rt":true},无 cookie / 假 cookie 时 {"rt":false};
 // 被网关/风控拦成 HTML、或接口改版少了 rt 时算「不可信」,交给页面探测,

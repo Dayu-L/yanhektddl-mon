@@ -117,6 +117,27 @@ func recordSource(key string, ok bool, why string) {
 	}
 }
 
+// zhsLoginIssue 给速查页通知栏用:智慧树最近一次结论是「未登录/会话失效」时
+// 返回原因,其它情况(从未检查、已登录、纯网络/浏览器异常)返回空串。
+func zhsLoginIssue() string {
+	loginStatusMu.Lock()
+	doc := loadLoginStatusLocked()
+	st, ok := doc.Sources[sourceZhs]
+	loginStatusMu.Unlock()
+	if !ok || st.OK {
+		return ""
+	}
+	why := strings.TrimSpace(st.Why)
+	if why == "" {
+		return "未登录或会话已失效"
+	}
+	if strings.Contains(why, "登录") || strings.Contains(why, "失效") ||
+		strings.Contains(why, "401") || strings.Contains(why, "403") {
+		return why
+	}
+	return ""
+}
+
 // loginStatusSnapshot 设置页用:三路最近结论 + 三个动作的进行状态 + 提示。
 func loginStatusSnapshot() map[string]interface{} {
 	loginStatusMu.Lock()

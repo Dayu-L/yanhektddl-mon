@@ -74,6 +74,7 @@ type fakeDash struct {
 
 	vm            dashVM
 	loginRequired bool
+	zhsIssue      string
 	refreshing    bool
 	autoText      string
 
@@ -83,6 +84,8 @@ type fakeDash struct {
 	settingsCalls     int
 	loginCalls        int
 	loginFromBanner   bool
+	zhsLoginCalls     int
+	zhsLoginErr       error
 
 	// 忽略操作后如何改 vm:默认把行挪到 Ignored / 挪回去
 	applyIgnore func(vm *dashVM, key string, ignored bool)
@@ -115,6 +118,17 @@ func (f *fakeDash) backend() *dashBackend {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			return f.loginRequired
+		},
+		ZhsLoginIssue: func() string {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			return f.zhsIssue
+		},
+		LoginZhs: func() error {
+			f.mu.Lock()
+			defer f.mu.Unlock()
+			f.zhsLoginCalls++
+			return f.zhsLoginErr
 		},
 		Ignore: func(key string, ignored bool) error {
 			f.mu.Lock()
@@ -443,6 +457,46 @@ func TestDashNativeLoginBannerAndSettings(t *testing.T) {
 		f.mu.Lock()
 		defer f.mu.Unlock()
 		return f.settingsCalls == 1
+	})
+}
+
+func TestDashNativeZhsLoginNoticeQuickEntry(t *testing.T) {
+	f := newFakeDash()
+	f.zhsIssue = "智慧树未登录(会话罐探测)"
+	tt := newDashTester(t, f)
+
+	if !tt.HasText("智慧树登录已失效,共享课与智慧课程暂时抓不到(乐学数据不受影响)。") {
+		t.Errorf("智慧树登录失效时应显示通知栏;texts=%v", tt.Texts())
+	}
+	if !tt.HasText("智慧树未登录(会话罐探测)") {
+		t.Errorf("通知栏应显示失效原因;texts=%v", tt.Texts())
+	}
+	mustClick(t, tt, "登录智慧树 →")
+	waitForDash(t, tt, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.zhsLoginCalls == 1
+	})
+
+	// 没有问题时通知栏不出现
+	f.mu.Lock()
+	f.zhsIssue = ""
+	f.mu.Unlock()
+	reloadDashboard()
+	waitForDash(t, tt, func() bool {
+		return !tt.HasText("智慧树登录已失效,共享课与智慧课程暂时抓不到(乐学数据不受影响)。")
+	})
+}
+
+func TestDashNativeZhsLoginErrorShown(t *testing.T) {
+	f := newFakeDash()
+	f.zhsIssue = "未登录或会话已失效"
+	f.zhsLoginErr = fmt.Errorf("正在抓取数据或登录中,等它结束再试")
+	tt := newDashTester(t, f)
+
+	mustClick(t, tt, "登录智慧树 →")
+	waitForDash(t, tt, func() bool {
+		return tt.HasText("无法启动智慧树登录:正在抓取数据或登录中,等它结束再试")
 	})
 }
 

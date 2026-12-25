@@ -806,9 +806,6 @@ func saveCollected(res *collectResult) (*Snapshot, error) {
 	if err := saveSnapshot(snap); err != nil {
 		return nil, err
 	}
-	// 新快照落盘后通知已打开的速查窗口自动刷新一次待办事项表
-	// (登录成功、手动刷新、定时巡检都会走到这里)。
-	reloadDashboard()
 	// 顺带记下两路会话的最近结论:设置页显示登录状态时不必再跑一遍浏览器。
 	// 走到这里乐学必然通了(全量扫描成功),可选数据源按本次是否取到记。
 	recordSource(sourceEclass, true, "")
@@ -820,6 +817,9 @@ func saveCollected(res *collectResult) (*Snapshot, error) {
 	// 单源登录会先写一条「…正在刷新数据…」的占位消息;这里把它换成真实结果,
 	// 否则设置页会一直挂着「正在刷新数据」,还和单源状态(未登录)自相矛盾打架。
 	finishLoginMessage(snap, res)
+	// 新快照与登录状态都落盘后再通知已打开的速查窗口刷新一次待办事项表,
+	// 让数据列与登录失效通知栏同时更新(登录成功、手动刷新、定时巡检都会走到这里)。
+	reloadDashboard()
 	return snap, nil
 }
 

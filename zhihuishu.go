@@ -253,10 +253,18 @@ func zhsWantedLists() [][2]int {
 // 未登录时网关直接返回 401;有时也会被重定向到 CAS 登录页,拿回 HTML(not-json)。
 // 这两种都当未登录处理,好让日志给出「去登录一次」的提示而不是干巴巴的报错。
 func zhsAuthFailure(why string) bool {
-	return strings.Contains(why, "401") ||
-		strings.Contains(why, "not-json") ||
-		strings.Contains(why, "HTTP 302") ||
-		strings.Contains(why, "login-page")
+	low := strings.ToLower(why)
+	return strings.Contains(low, "401") ||
+		strings.Contains(low, "403") ||
+		strings.Contains(low, "not-json") ||
+		strings.Contains(low, "http 302") ||
+		strings.Contains(low, "login-page") ||
+		strings.Contains(low, "unauthorized") ||
+		strings.Contains(why, "未登录") ||
+		strings.Contains(why, "登录失效") ||
+		strings.Contains(why, "登录状态失效") ||
+		strings.Contains(why, "登录已过期") ||
+		strings.Contains(why, "重新登录")
 }
 
 // zhsSecret 学生首页网关的 secretStr。payload 固定为空对象:本程序只用它
@@ -632,7 +640,9 @@ func collectZhihuishu(s *browserSession) ([]Course, []Item, error) {
 		ac, ai, aerr = collectZhsAI(s)
 	}
 
-	// 合并:两个子源都「尽力而为」,只有「一个都没取到 + 未登录」才上报未登录
+	// 合并:两个子源都「尽力而为」,但登录失效是全局会话问题,不能因为另一个
+	// 子源返回空列表/被解析成空就吞掉;没有数据时任何一侧报错也要如实上报,
+	// 绝不把「未登录」记成「已登录」。
 	shareLoggedOut := errors.Is(so.err, errZhsNotLoggedIn)
 	aiLoggedOut := errors.Is(aerr, errZhsNotLoggedIn)
 	if so.err != nil && !shareLoggedOut {
@@ -641,14 +651,31 @@ func collectZhihuishu(s *browserSession) ([]Course, []Item, error) {
 	if aerr != nil && !aiLoggedOut {
 		logger.Printf("[智慧树] 智慧课程已跳过:%v", aerr)
 	}
+	if shareLoggedOut && so.err != nil {
+		return nil, nil, so.err
+	}
+	if aiLoggedOut && aerr != nil {
+		return nil, nil, aerr
+	}
 	courses := append(append([]Course{}, so.courses...), ac...)
 	items := append(append([]Item{}, so.items...), ai...)
 	if len(courses) == 0 && len(items) == 0 {
-		if shareLoggedOut && so.err != nil {
+		if so.err != nil {
 			return nil, nil, so.err
 		}
-		if aiLoggedOut && aerr != nil {
+		if aerr != nil {
 			return nil, nil, aerr
+		}
+		// 未登录/半登录态下列表接口也可能回 HTTP 200 + 空数组(见 docs §1.1)。
+		// 两边都空时再确认一次登录态,避免把「已失效」误记成「已登录、0 门课」。
+		if ok, sure := zhsLoginStateHTTP(); sure {
+			if !ok {
+				return nil, nil, fmt.Errorf("%w(列表为空且登录态失效)", errZhsNotLoggedIn)
+			}
+		} else if s != nil {
+			if ok, why := zhsLoginProbe(s); !ok && zhsLooksLoggedOut(why) {
+				return nil, nil, fmt.Errorf("%w(%s)", errZhsNotLoggedIn, why)
+			}
 		}
 	}
 	return courses, items, nil

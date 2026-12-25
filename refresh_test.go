@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -94,6 +95,37 @@ func TestLoadDashVMContract(t *testing.T) {
 	}
 	if !auto {
 		t.Errorf("过期超 48 小时的行应带 auto 标记")
+	}
+}
+
+// 速查页通知栏的数据源判定:只有「未登录/会话失效」才提示,已登录与纯网络错误不提示。
+func TestZhsLoginIssueFilter(t *testing.T) {
+	oldBase := base
+	base = t.TempDir()
+	loginStatusMu.Lock()
+	loginStatusData = nil
+	loginStatusMu.Unlock()
+	t.Cleanup(func() {
+		base = oldBase
+		loginStatusMu.Lock()
+		loginStatusData = nil
+		loginStatusMu.Unlock()
+	})
+
+	if got := zhsLoginIssue(); got != "" {
+		t.Fatalf("没有记录时不应提示,实际 %q", got)
+	}
+	recordSource(sourceZhs, true, "")
+	if got := zhsLoginIssue(); got != "" {
+		t.Fatalf("已登录时不应提示,实际 %q", got)
+	}
+	recordSource(sourceZhs, false, "浏览器启动失败")
+	if got := zhsLoginIssue(); got != "" {
+		t.Fatalf("非登录类异常不应显示重新登录通知,实际 %q", got)
+	}
+	recordSource(sourceZhs, false, "智慧树未登录(HTTP 401)")
+	if got := zhsLoginIssue(); !strings.Contains(got, "未登录") {
+		t.Fatalf("登录失效时应返回原因,实际 %q", got)
 	}
 }
 

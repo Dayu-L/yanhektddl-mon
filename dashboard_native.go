@@ -288,6 +288,8 @@ type dashBackend struct {
 	RefreshStart  func() error // 立即返回(true=已开始/已在跑)
 	RefreshStatus func() bool  // 刷新是否仍在跑
 	LoginRequired func() bool
+	ZhsLoginIssue func() string // 非空=智慧树登录失效,速查页显示通知栏
+	LoginZhs      func() error  // 快捷入口:直接启动智慧树单源登录
 	Ignore        func(key string, ignored bool) error
 	OpenURL       func(url string)
 	OpenSettings  func()
@@ -369,7 +371,18 @@ func realDashBackend() *dashBackend {
 		},
 		RefreshStatus: refreshRunning,
 		LoginRequired: loginRequired,
-		Ignore:        func(key string, ignored bool) error { return setIgnored(key, ignored) },
+		ZhsLoginIssue: zhsLoginIssue,
+		LoginZhs: func() error {
+			ok, why := startSourceLogin(sourceZhs)
+			if !ok {
+				if why == "" {
+					why = "无法启动智慧树登录"
+				}
+				return fmt.Errorf("%s", why)
+			}
+			return nil
+		},
+		Ignore: func(key string, ignored bool) error { return setIgnored(key, ignored) },
 		OpenURL: func(u string) {
 			if strings.TrimSpace(u) == "" {
 				return
@@ -446,6 +459,14 @@ func dashboardNativeView(be *dashBackend) {
 	refreshing := ui.NewSignal(false)
 	finding := ui.NewSignal("")
 	loginReq := ui.NewSignal(be.LoginRequired())
+	zhsIssue := func() string {
+		if be.ZhsLoginIssue == nil {
+			return ""
+		}
+		return be.ZhsLoginIssue()
+	}
+	zhsReq := ui.NewSignal(zhsIssue())
+	zhsStarting := ui.NewSignal(false)
 	autoText := be.AutoCheckText()
 
 	// 每秒跳一次倒计时
@@ -460,6 +481,7 @@ func dashboardNativeView(be *dashBackend) {
 	var checkLogin func()
 	checkLogin = func() {
 		loginReq.Set(be.LoginRequired())
+		zhsReq.Set(zhsIssue())
 		ctx.After(5*time.Minute, checkLogin)
 	}
 	ctx.After(5*time.Minute, checkLogin)
@@ -494,6 +516,8 @@ func dashboardNativeView(be *dashBackend) {
 			}
 		}
 		data.Set(vm)
+		loginReq.Set(be.LoginRequired())
+		zhsReq.Set(zhsIssue())
 	}
 	setNativeDashReload(func() { applyData(be.Load()) })
 	ui.OnCleanup(func() { setNativeDashReload(nil) })
@@ -537,7 +561,6 @@ func dashboardNativeView(be *dashBackend) {
 		}
 		// 刚启动时 startRefresh 已经同步置了 running,这里看 false 就确实结束了
 		applyData(be.Load())
-		loginReq.Set(be.LoginRequired())
 		refreshing.Set(false)
 	}
 	doRefresh := func() {
@@ -814,6 +837,44 @@ func dashboardNativeView(be *dashBackend) {
 					if be.OpenLogin != nil {
 						go be.OpenLogin(true)
 					}
+				})
+			})
+		})
+
+		// 智慧树登录失效通知栏:可选数据源失效不影响乐学,给一个直接登录的快捷入口
+		ui.Show(func() bool { return zhsReq.Get() != "" }, func() {
+			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(10), s.Padding(10, 14), s.Radius(10),
+				s.Background(s.Hex("#eef7ee")), s.BorderWidth(1), s.BorderColor(s.Hex("#c6dfc9")))).Children(func() {
+				ui.Column().Style(s.Of(s.Grow(1), s.MinWidth(0), s.Gap(2))).Children(func() {
+					ui.Text("智慧树登录已失效,共享课与智慧课程暂时抓不到(乐学数据不受影响)。").
+						Style(s.Of(s.FontSize(13), s.TextColor(s.Hex("#2f5a36"))))
+					ui.Text(func() string { return zhsReq.Get() }).Style(s.Of(s.FontSize(12),
+						s.TextColor(s.Hex("#4f7a55")), s.LineHeight(1.4)))
+				})
+				ui.Button(func() string {
+					if zhsStarting.Get() {
+						return "正在打开…"
+					}
+					return "登录智慧树 →"
+				}).Key("zhs-relogin").Disabled(zhsStarting).OnClick(func() {
+					if be.LoginZhs == nil {
+						finding.Set("无法启动智慧树登录,请到设置页登录。")
+						return
+					}
+					if zhsStarting.Get() {
+						return
+					}
+					zhsStarting.Set(true)
+					finding.Set("")
+					go func() {
+						err := be.LoginZhs()
+						ctx.Post(func() {
+							zhsStarting.Set(false)
+							if err != nil {
+								finding.Set("无法启动智慧树登录:" + err.Error())
+							}
+						})
+					}()
 				})
 			})
 		})

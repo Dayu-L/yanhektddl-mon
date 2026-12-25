@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/url"
 	"strings"
 	"testing"
@@ -114,6 +115,37 @@ func TestParseZhsShareResponses(t *testing.T) {
 	}
 	if list, err := parseZhsExams(`{"rt":[],"status":"200"}`); err != nil || len(list) != 0 {
 		t.Fatalf("空考试列表应解析为空,实际 %v %v", list, err)
+	}
+}
+
+// 未登录/会话失效时网关会回 HTTP 200 + code 403/未登录,或登录页 HTML;
+// 这些都必须判成 errZhsNotLoggedIn,不能解析成「空列表且已登录」。
+func TestZhsShareParseAuthFailures(t *testing.T) {
+	cases := []struct {
+		name string
+		raw  string
+		fn   func(string) error
+	}{
+		{"共享课 code 403", `{"code":403,"message":"未登录","result":null}`,
+			func(raw string) error { _, err := parseZhsShareCourses(raw); return err }},
+		{"共享课 HTML 登录页", `<!DOCTYPE html><html>login</html>`,
+			func(raw string) error { _, err := parseZhsShareCourses(raw); return err }},
+		{"作业 HTML 登录页", `<html></html>`,
+			func(raw string) error { _, err := parseZhsHomework(raw); return err }},
+		{"作业 status 401", `{"status":"401","msg":"未登录","rt":{}}`,
+			func(raw string) error { _, err := parseZhsHomework(raw); return err }},
+		{"考试 code 403", `{"status":"403","msg":"未登录","rt":[]}`,
+			func(raw string) error { _, err := parseZhsExams(raw); return err }},
+	}
+	for _, c := range cases {
+		err := c.fn(c.raw)
+		if !errors.Is(err, errZhsNotLoggedIn) {
+			t.Errorf("%s:应返回 errZhsNotLoggedIn,实际 %v", c.name, err)
+		}
+	}
+	// 非鉴权的业务错误仍应是普通错误,不要一律算未登录
+	if _, err := parseZhsShareCourses(`{"code":500,"message":"服务异常"}`); err == nil || errors.Is(err, errZhsNotLoggedIn) {
+		t.Errorf("code 500 应返回普通错误,实际 %v", err)
 	}
 }
 

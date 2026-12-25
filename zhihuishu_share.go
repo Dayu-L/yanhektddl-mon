@@ -232,10 +232,25 @@ func nonEmpty(ss ...string) []string {
 
 // ---------------------------------------------------------------- 响应解析
 
+// zhsShareCodeAuthFailed 判断业务层的未登录应答。智慧树网关未登录时常常
+// 回 HTTP 200 + code 401/403 + message=未登录,不能只看 HTTP 状态码;
+// 若不判这里,parse 会得到空课程列表,被误当成「已登录但没课」。
+func zhsShareCodeAuthFailed(code int, msg string) bool {
+	if code == http.StatusUnauthorized || code == http.StatusForbidden {
+		return true
+	}
+	return zhsAuthFailure(msg)
+}
+
 func parseZhsShareCourses(raw string) ([]zhsShareCourse, error) {
+	if looksLikeHTML(raw) {
+		return nil, fmt.Errorf("%w(课程列表返回 HTML 登录页)", errZhsNotLoggedIn)
+	}
 	var res struct {
-		Code   int `json:"code"`
-		Result struct {
+		Code    int    `json:"code"`
+		Message string `json:"message"`
+		Msg     string `json:"msg"`
+		Result  struct {
 			TotalCount int              `json:"totalCount"`
 			Courses    []zhsShareCourse `json:"courseOpenDtos"`
 		} `json:"result"`
@@ -243,12 +258,26 @@ func parseZhsShareCourses(raw string) ([]zhsShareCourse, error) {
 	if err := json.Unmarshal([]byte(raw), &res); err != nil {
 		return nil, fmt.Errorf("解析共享课列表失败:%w", err)
 	}
+	why := strings.TrimSpace(res.Message)
+	if why == "" {
+		why = strings.TrimSpace(res.Msg)
+	}
+	if zhsShareCodeAuthFailed(res.Code, why) {
+		return nil, fmt.Errorf("%w(共享课列表 code %d %s)", errZhsNotLoggedIn, res.Code, why)
+	}
+	if res.Code != 0 && res.Code != http.StatusOK {
+		return nil, fmt.Errorf("共享课列表接口失败(code %d %s)", res.Code, why)
+	}
 	return res.Result.Courses, nil
 }
 
 func parseZhsHomework(raw string) ([]zhsHomework, error) {
+	if looksLikeHTML(raw) {
+		return nil, fmt.Errorf("%w(作业列表返回 HTML 登录页)", errZhsNotLoggedIn)
+	}
 	var res struct {
 		Status string `json:"status"`
+		Msg    string `json:"msg"`
 		RT     struct {
 			List []zhsHomework `json:"studentHomeworkList"`
 			Next int           `json:"next"`
@@ -257,16 +286,26 @@ func parseZhsHomework(raw string) ([]zhsHomework, error) {
 	if err := json.Unmarshal([]byte(raw), &res); err != nil {
 		return nil, fmt.Errorf("解析作业列表失败:%w", err)
 	}
+	if zhsAuthFailure(res.Status + " " + res.Msg) {
+		return nil, fmt.Errorf("%w(作业列表 status %s %s)", errZhsNotLoggedIn, res.Status, res.Msg)
+	}
 	return res.RT.List, nil
 }
 
 func parseZhsExams(raw string) ([]zhsExam, error) {
+	if looksLikeHTML(raw) {
+		return nil, fmt.Errorf("%w(考试列表返回 HTML 登录页)", errZhsNotLoggedIn)
+	}
 	var res struct {
 		Status string    `json:"status"`
+		Msg    string    `json:"msg"`
 		RT     []zhsExam `json:"rt"`
 	}
 	if err := json.Unmarshal([]byte(raw), &res); err != nil {
 		return nil, fmt.Errorf("解析考试列表失败:%w", err)
+	}
+	if zhsAuthFailure(res.Status + " " + res.Msg) {
+		return nil, fmt.Errorf("%w(考试列表 status %s %s)", errZhsNotLoggedIn, res.Status, res.Msg)
 	}
 	return res.RT, nil
 }
