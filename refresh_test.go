@@ -145,11 +145,11 @@ func TestLoginStateSnapshotDirect(t *testing.T) {
 	})
 
 	snap := loginStatusSnapshot()
-	if _, ok := snap["sources"]; !ok {
+	if snap.Sources == nil {
 		t.Fatalf("快照应包含 sources")
 	}
-	if checking, ok := snap["checking"].(bool); !ok || checking {
-		t.Fatalf("初始 checking 应为 false,实际 %v", snap["checking"])
+	if snap.Checking {
+		t.Fatalf("初始 checking 应为 false")
 	}
 	if ok, why := startSourceLogin("bogus"); ok || why == "" {
 		t.Fatalf("未知数据源应被拒绝并给原因,得到 ok=%v why=%q", ok, why)

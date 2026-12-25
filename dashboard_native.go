@@ -13,6 +13,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -25,32 +26,7 @@ import (
 
 // ---------------- 数据模型 ----------------
 
-// jrow 是 Row 的视图化投影(去掉抓取细节、补上忽略 key / 自动忽略标记)。
-type jrow struct {
-	Course   string
-	Kind     string
-	Platform string // 乐学 / 智慧树
-	Title    string
-	End      string
-	Status   string
-	URL      string
-	Done     bool
-	NoNeed   bool
-	Desc     string
-	Key      string // 忽略标记用:zy#id
-	Auto     bool   // 已过期超 48 小时,自动忽略(不可手动恢复)
-}
-
-func jrows(rs []*Row) []jrow {
-	out := make([]jrow, 0, len(rs))
-	for _, r := range rs {
-		out = append(out, jrow{r.Course, r.Kind, r.Platform, r.Title,
-			r.End.Format(time.RFC3339), r.Status, r.URL, r.Done, r.NoNeed, r.Full,
-			ignoreKey(r.Zy, r.ID), r.AutoIgnored})
-	}
-	return out
-}
-
+// dashRow 是 Row 的视图化投影(去掉抓取细节、补上忽略 key / 自动忽略标记)。
 type dashRow struct {
 	Course   string
 	Kind     string
@@ -75,15 +51,7 @@ func (r dashRow) match(plat string, kinds []string) bool {
 	if plat != "all" && r.Platform != plat {
 		return false
 	}
-	if len(kinds) == 0 {
-		return true
-	}
-	for _, k := range kinds {
-		if r.Kind == k {
-			return true
-		}
-	}
-	return false
+	return len(kinds) == 0 || slices.Contains(kinds, r.Kind)
 }
 
 const (
@@ -148,17 +116,7 @@ func dashAllRows(d dashVM) []dashRow {
 func dashPlatforms(d dashVM) []string {
 	var seen []string
 	for _, r := range dashAllRows(d) {
-		if r.Platform == "" {
-			continue
-		}
-		dup := false
-		for _, p := range seen {
-			if p == r.Platform {
-				dup = true
-				break
-			}
-		}
-		if !dup {
+		if r.Platform != "" && !slices.Contains(seen, r.Platform) {
 			seen = append(seen, r.Platform)
 		}
 	}
@@ -166,44 +124,27 @@ func dashPlatforms(d dashVM) []string {
 }
 
 func dashKinds(d dashVM) []string {
-	var seen []string
+	present := map[string]bool{}
+	var firstSeen []string
 	for _, r := range dashAllRows(d) {
-		if r.Kind == "" {
+		if r.Kind == "" || present[r.Kind] {
 			continue
 		}
-		dup := false
-		for _, k := range seen {
-			if k == r.Kind {
-				dup = true
-				break
-			}
-		}
-		if !dup {
-			seen = append(seen, r.Kind)
-		}
+		present[r.Kind] = true
+		firstSeen = append(firstSeen, r.Kind)
 	}
-	known := []string{}
+	ordered := make([]string, 0, len(firstSeen))
 	for _, k := range dashKindOrder {
-		for _, s := range seen {
-			if s == k {
-				known = append(known, k)
-				break
-			}
+		if present[k] {
+			ordered = append(ordered, k)
 		}
 	}
-	for _, s := range seen {
-		knownOne := false
-		for _, k := range dashKindOrder {
-			if s == k {
-				knownOne = true
-				break
-			}
-		}
-		if !knownOne {
-			known = append(known, s)
+	for _, k := range firstSeen {
+		if !slices.Contains(dashKindOrder, k) {
+			ordered = append(ordered, k)
 		}
 	}
-	return known
+	return ordered
 }
 
 // dashCountRows 计数口径与网页版一致:每组的数字反映"另一个维度当前选择"下的条数。
@@ -321,14 +262,13 @@ func reloadDashboard() {
 }
 
 func toDashRows(rs []*Row) []dashRow {
-	js := jrows(rs)
-	out := make([]dashRow, 0, len(js))
-	for _, j := range js {
+	out := make([]dashRow, 0, len(rs))
+	for _, r := range rs {
 		out = append(out, dashRow{
-			Course: j.Course, Kind: j.Kind, Platform: j.Platform, Title: j.Title,
-			End: j.End, Status: j.Status, URL: j.URL, Key: j.Key,
-			Done: j.Done, NoNeed: j.NoNeed, Auto: j.Auto,
-			DescMD: htmlToMarkdown(j.Desc),
+			Course: r.Course, Kind: r.Kind, Platform: r.Platform, Title: r.Title,
+			End: r.End.Format(time.RFC3339), Status: r.Status, URL: r.URL,
+			Key: ignoreKey(r.Zy, r.ID), Done: r.Done, NoNeed: r.NoNeed, Auto: r.AutoIgnored,
+			DescMD: htmlToMarkdown(r.Full),
 		})
 	}
 	return out
@@ -340,11 +280,7 @@ func loadDashVM() dashVM {
 	if err != nil {
 		return dashVM{}
 	}
-	submitted := snap.SubmittedExams
-	if submitted == nil {
-		submitted = map[string][]interface{}{}
-	}
-	rep := buildReport(snap.Courses, snap.Items, submitted, 3, loadIgnored())
+	rep := buildSnapshotReport(snap, refreshDays)
 	return dashVM{
 		OK:        true,
 		FetchedAt: snap.FetchedAt,
@@ -405,11 +341,16 @@ var (
 	dashSectionTitle = s.Of(s.FontSize(15), s.FontWeight(s.Semibold))
 )
 
-func dashPlatformTag(platform string) s.Attr {
-	bg, fg := "#eef3fb", "#3a5f9e"
+// platformColors 平台标签配色:乐学蓝 / 智慧树绿。
+func platformColors(platform string) (bg, fg string) {
 	if platform == "智慧树" {
-		bg, fg = "#eaf6ee", "#2f7a4d"
+		return "#eaf6ee", "#2f7a4d"
 	}
+	return "#eef3fb", "#3a5f9e"
+}
+
+func dashPlatformTag(platform string) s.Attr {
+	bg, fg := platformColors(platform)
 	return s.Of(s.FontSize(11), s.Padding(1, 6), s.Radius(6),
 		s.Background(s.Hex(bg)), s.TextColor(s.Hex(fg)), s.NoWrap(true))
 }
@@ -479,27 +420,15 @@ func dashboardNativeView(be *dashBackend) {
 
 	// 数据刷新后:清掉数据里已不存在的筛选值,再替换数据
 	applyData := func(vm dashVM) {
-		if p := plat.Get(); p != "all" {
-			found := false
-			for _, x := range dashPlatforms(vm) {
-				if x == p {
-					found = true
-					break
-				}
-			}
-			if !found {
-				plat.Set("all")
-			}
+		if p := plat.Get(); p != "all" && !slices.Contains(dashPlatforms(vm), p) {
+			plat.Set("all")
 		}
 		if ks := kinds.Get(); len(ks) > 0 {
 			avail := dashKinds(vm)
 			kept := make([]string, 0, len(ks))
 			for _, k := range ks {
-				for _, a := range avail {
-					if a == k {
-						kept = append(kept, k)
-						break
-					}
+				if slices.Contains(avail, k) {
+					kept = append(kept, k)
 				}
 			}
 			if len(kept) != len(ks) {
@@ -756,18 +685,8 @@ func dashboardNativeView(be *dashBackend) {
 	// 平台小标签(动态配色:乐学蓝 / 智慧树绿)
 	platTagOf := func(name func() string) s.Attr {
 		return s.Of(s.FontSize(11), s.Padding(1, 6), s.Radius(6), s.NoWrap(true),
-			s.Background(func() s.Color {
-				if name() == "智慧树" {
-					return s.Hex("#eaf6ee")
-				}
-				return s.Hex("#eef3fb")
-			}),
-			s.TextColor(func() s.Color {
-				if name() == "智慧树" {
-					return s.Hex("#2f7a4d")
-				}
-				return s.Hex("#3a5f9e")
-			}))
+			s.Background(func() s.Color { bg, _ := platformColors(name()); return s.Hex(bg) }),
+			s.TextColor(func() s.Color { _, fg := platformColors(name()); return s.Hex(fg) }))
 	}
 
 	// ---- 页面骨架 ----
@@ -906,14 +825,7 @@ func dashboardNativeView(be *dashBackend) {
 							func(k string) {
 								kk := k
 								dashChip("kind-"+kk, kk,
-									func() bool {
-										for _, x := range kinds.Get() {
-											if x == kk {
-												return true
-											}
-										}
-										return false
-									},
+									func() bool { return slices.Contains(kinds.Get(), kk) },
 									func() int { return dashCountRows(data.Get(), plat.Get(), []string{kk}) },
 									func() { toggleKind(kk) })
 							})

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -58,6 +59,12 @@ const (
 // 这是 Chromium 十几年都稳定的方式,后续启动不再重试管道。
 var preferWebSocket atomic.Bool
 
+// 可见窗口登录完成后的统一错误(两条路径共用同一份文案)。
+var (
+	errLoginWaitTimeout = errors.New("等待统一身份认证超时,未获取到有效会话")
+	errStillNotLoggedIn = errors.New("登录后仍未获取到有效会话,请检查账号")
+)
+
 // desktopShell 是否跑在长驻的桌面外壳里(由 desktopMode 置真)。
 // 只影响「浏览器要不要在刷新之间留着复用」:命令行是一次性进程。
 var desktopShell bool
@@ -111,11 +118,11 @@ func ensureProfileDir() error {
 			return nil
 		}
 	}
-	local := os.Getenv("LOCALAPPDATA")
-	if local == "" {
+	dir := localDataDir()
+	if dir == "" {
 		return fmt.Errorf("配置目录不可写:%s", profileDir)
 	}
-	alt := filepath.Join(local, "YanhektDDL", "browser_profile")
+	alt := filepath.Join(dir, "browser_profile")
 	if err := os.MkdirAll(alt, 0o755); err != nil {
 		return fmt.Errorf("配置目录不可写:%s", profileDir)
 	}
@@ -463,29 +470,41 @@ func pollProbe(s *browserSession, probeJS, reloadURL string, timeout time.Durati
 	return pollProbeEvery(s, probeJS, reloadURL, timeout, 3*time.Second)
 }
 
+// tabRecovery 跟踪「当前标签页连续取不到执行上下文」的时间。
+// 登录成功后有一次整页跳转,期间 eval 必然连续失败,阈值太短会白刷页面,
+// 把用户刚输入的账号密码刷掉;所以按时间(pollFailTO)而不是次数判。
+type tabRecovery struct {
+	failingSince time.Time
+}
+
+// ok 一次探测成功:重置失败计时。
+func (t *tabRecovery) ok() { t.failingSince = time.Time{} }
+
+// fail 一次探测失败:连续失败超过 pollFailTO 才重建标签页并重新导航。
+func (t *tabRecovery) fail(s *browserSession, reloadURL string) {
+	if t.failingSince.IsZero() {
+		t.failingSince = time.Now()
+	}
+	if time.Since(t.failingSince) < pollFailTO {
+		return
+	}
+	if err := s.resetTab(); err == nil {
+		_ = s.navigateFast(reloadURL)
+		s.bringToFront()
+	}
+	t.ok()
+}
+
 // pollProbeEvery 按指定间隔轮询探测 JS。
-// 页面被用户关掉时自动重建标签页并重新导航:以「连续 pollFailTO 取不到上下文」
-// 为准 —— 登录成功后有一次整页跳转,期间 eval 必然连续失败,阈值太短会白刷页面,
-// 把用户刚输入的账号密码刷掉。
 func pollProbeEvery(s *browserSession, probeJS, reloadURL string, timeout, interval time.Duration) bool {
 	deadline := time.Now().Add(timeout)
-	var failingSince time.Time
+	var recovery tabRecovery
 	for time.Now().Before(deadline) {
 		out, err := s.eval("(" + probeJS + ")()")
 		if err != nil {
-			// 单次 eval 失败多半是页面正在跳转(登录页重定向会换掉执行上下文)。
-			if failingSince.IsZero() {
-				failingSince = time.Now()
-			}
-			if time.Since(failingSince) >= pollFailTO {
-				if rerr := s.resetTab(); rerr == nil {
-					_ = s.navigateFast(reloadURL)
-					s.bringToFront()
-				}
-				failingSince = time.Time{}
-			}
+			recovery.fail(s, reloadURL)
 		} else {
-			failingSince = time.Time{}
+			recovery.ok()
 			var chk struct {
 				Ok bool `json:"ok"`
 			}
@@ -693,16 +712,7 @@ func collectSnapshotMode(visible, forceLogin bool, policy loginPolicy) (*Snapsho
 	}()
 
 	if forceLogin {
-		if !waitLoginEclass(s, loginWait) {
-			return nil, errors.New("等待统一身份认证超时,未获取到有效会话")
-		}
-		if !ensureZhsLogin(s) {
-			fmt.Println(">> 已跳过智慧树:本次不抓取智慧课程")
-		}
-		res, err := tryCollect(s)
-		if err == errNotLoggedIn {
-			return nil, errors.New("登录后仍未获取到有效会话,请检查账号")
-		}
+		res, err := collectAfterVisibleLogin(s)
 		if err != nil {
 			return nil, err
 		}
@@ -710,7 +720,7 @@ func collectSnapshotMode(visible, forceLogin bool, policy loginPolicy) (*Snapsho
 	}
 
 	res, err := tryCollect(s)
-	if err == errNotLoggedIn { // 需要人工登录:后台刷新不弹窗,只上报
+	if errors.Is(err, errNotLoggedIn) { // 需要人工登录:后台刷新不弹窗,只上报
 		if !policy.tryAuto {
 			return nil, errNotLoggedIn
 		}
@@ -721,7 +731,7 @@ func collectSnapshotMode(visible, forceLogin bool, policy loginPolicy) (*Snapsho
 			recordSource(sourceEclass, true, "")
 			res, err = tryCollect(s)
 		}
-		if err == errNotLoggedIn {
+		if errors.Is(err, errNotLoggedIn) {
 			// 自动登录没成(或根本没有凭据):只有用户主动跑的命令行才升级为可见窗口,
 			// 定时巡检/后台刷新到这里就如实上报,绝不自己弹窗。
 			if !visible && !policy.allowPrompt {
@@ -738,16 +748,7 @@ func collectSnapshotMode(visible, forceLogin bool, policy loginPolicy) (*Snapsho
 					return nil, err
 				}
 			}
-			if !waitLoginEclass(s, loginWait) {
-				return nil, errors.New("等待统一身份认证超时,未获取到有效会话")
-			}
-			if !ensureZhsLogin(s) {
-				fmt.Println(">> 已跳过智慧树:本次不抓取智慧课程")
-			}
-			res, err = tryCollect(s)
-			if err == errNotLoggedIn {
-				return nil, errors.New("登录后仍未获取到有效会话,请检查账号")
-			}
+			res, err = collectAfterVisibleLogin(s)
 		}
 	}
 	if err != nil {
@@ -781,6 +782,26 @@ func collectSnapshotMode(visible, forceLogin bool, policy loginPolicy) (*Snapsho
 		fmt.Println(">> 提示:运行 --fetch --visible 可登录智慧树,补上智慧课程数据")
 	}
 	return saveCollected(res)
+}
+
+// collectAfterVisibleLogin 可见窗口登录完成后的统一流程:
+// 等乐学登录 -> 可选智慧树登录 -> 抓取一轮。forceLogin 与自动登录失败后
+// 升级可见窗口两条路径共用,避免两份几乎一样的登录后处理各自漂移。
+func collectAfterVisibleLogin(s *browserSession) (*collectResult, error) {
+	if !waitLoginEclass(s, loginWait) {
+		return nil, errLoginWaitTimeout
+	}
+	if !ensureZhsLogin(s) {
+		fmt.Println(">> 已跳过智慧树:本次不抓取智慧课程")
+	}
+	res, err := tryCollect(s)
+	if errors.Is(err, errNotLoggedIn) {
+		return nil, errStillNotLoggedIn
+	}
+	if err != nil {
+		return nil, err
+	}
+	return res, nil
 }
 
 // saveCollected 把抓取结果落盘成快照,供报告与速查页共用。
@@ -826,15 +847,14 @@ func saveCollected(res *collectResult) (*Snapshot, error) {
 // ---------------------------------------------------------------- 快照读写
 
 func saveSnapshot(snap *Snapshot) error {
-	f, err := os.Create(dataJSON)
-	if err != nil {
-		return err
-	}
-	defer f.Close()
-	enc := json.NewEncoder(f)
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
 	enc.SetEscapeHTML(false)
 	enc.SetIndent("", " ")
-	return enc.Encode(snap)
+	if err := enc.Encode(snap); err != nil {
+		return err
+	}
+	return writeFileAtomic(dataJSON, buf.Bytes())
 }
 
 func loadSnapshot() (*Snapshot, error) {

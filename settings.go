@@ -1,9 +1,7 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -90,13 +88,13 @@ var checkTimeRE = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]$`)
 
 func validCheckTime(s string) bool { return checkTimeRE.MatchString(s) }
 
-// altSettingsPath 程序目录不可写时的设置文件回退位置。
-func altSettingsPath() string {
-	local := os.Getenv("LOCALAPPDATA")
-	if local == "" {
-		return ""
+// settingsPaths 设置文件的候选位置:程序目录优先,不可写时回退到本地应用数据目录。
+func settingsPaths() []string {
+	paths := []string{settingsJSON}
+	if dir := localDataDir(); dir != "" {
+		paths = append(paths, filepath.Join(dir, "settings.json"))
 	}
-	return filepath.Join(local, "YanhektDDL", "settings.json")
+	return paths
 }
 
 // defaultSettings 首次运行(没有 settings.json)时的默认值:
@@ -132,19 +130,8 @@ func normalizeSettings(s Settings) (Settings, error) {
 func currentSettings() Settings {
 	settingsOnce.Do(func() {
 		s := defaultSettings()
-		paths := []string{settingsJSON, altSettingsPath()}
-		for _, p := range paths {
-			if p == "" {
-				continue
-			}
-			b, err := os.ReadFile(p)
-			if err != nil {
-				continue
-			}
-			var got Settings
-			if json.Unmarshal(b, &got) != nil {
-				continue
-			}
+		var got Settings
+		if loadJSON(settingsPaths(), &got) {
 			if got.CheckTime == "" {
 				got.CheckTime = defaultCheckTime
 			}
@@ -154,7 +141,6 @@ func currentSettings() Settings {
 			if n, err := normalizeSettings(got); err == nil {
 				s = n
 			}
-			break
 		}
 		settingsMu.Lock()
 		settingsData = &s
@@ -182,39 +168,7 @@ func writeSettings(s Settings) error {
 	// 然后退化到 AppData 那个备用路径上。
 	settingsWriteMu.Lock()
 	defer settingsWriteMu.Unlock()
-
-	b, err := json.MarshalIndent(s, "", "  ")
-	if err != nil {
-		return err
-	}
-	b = append(b, '\n')
-
-	paths := []string{settingsJSON, altSettingsPath()}
-	var lastErr error
-	for _, p := range paths {
-		if p == "" {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			lastErr = err
-			continue
-		}
-		tmp := p + ".tmp"
-		if err := os.WriteFile(tmp, b, 0o644); err != nil {
-			lastErr = err
-			continue
-		}
-		if err := os.Rename(tmp, p); err != nil {
-			os.Remove(tmp)
-			lastErr = err
-			continue
-		}
-		return nil
-	}
-	if lastErr == nil {
-		lastErr = errors.New("没有可用的设置文件位置")
-	}
-	return lastErr
+	return saveJSON(settingsPaths(), s)
 }
 
 // saveSettings 校验并应用设置:先确保计划任务与设置一致,再落盘。

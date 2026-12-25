@@ -9,9 +9,6 @@ package main
 // 所以失败次数要持久化,退避按次数指数增长,最后封顶一天一次。
 
 import (
-	"encoding/json"
-	"os"
-	"path/filepath"
 	"sync"
 	"time"
 )
@@ -34,17 +31,9 @@ type autoLoginStateFile struct {
 
 var autoLoginStateMu sync.Mutex
 
-// altAutoLoginStatePath 程序目录不可写时的回退位置(与 settings 一致)。
-func altAutoLoginStatePath() string {
-	local := os.Getenv("LOCALAPPDATA")
-	if local == "" {
-		return ""
-	}
-	return filepath.Join(local, "YanhektDDL", "autologin_state.json")
-}
-
+// autoLoginStatePaths 退避状态文件的候选位置。
 func autoLoginStatePaths() []string {
-	return []string{filepath.Join(base, "autologin_state.json"), altAutoLoginStatePath()}
+	return dataPaths("autologin_state.json")
 }
 
 // loadAutoLoginState 读取退避状态(文件缺失/损坏都按"没有失败过"处理)。
@@ -56,46 +45,13 @@ func loadAutoLoginState() autoLoginStateFile {
 
 func loadAutoLoginStateLocked() autoLoginStateFile {
 	var st autoLoginStateFile
-	for _, p := range autoLoginStatePaths() {
-		if p == "" {
-			continue
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		if json.Unmarshal(b, &st) != nil {
-			return autoLoginStateFile{}
-		}
-		return st
-	}
-	return autoLoginStateFile{}
+	loadJSON(autoLoginStatePaths(), &st)
+	return st
 }
 
 // saveAutoLoginStateLocked 原子写盘(调用方持锁)。
 func saveAutoLoginStateLocked(st autoLoginStateFile) {
-	b, err := json.MarshalIndent(st, "", "  ")
-	if err != nil {
-		return
-	}
-	b = append(b, '\n')
-	for _, p := range autoLoginStatePaths() {
-		if p == "" {
-			continue
-		}
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			continue
-		}
-		tmp := p + ".tmp"
-		if os.WriteFile(tmp, b, 0o644) != nil {
-			continue
-		}
-		if os.Rename(tmp, p) != nil {
-			os.Remove(tmp)
-			continue
-		}
-		return
-	}
+	_ = saveJSON(autoLoginStatePaths(), st)
 }
 
 // autoLoginBackoff 距离下次可以尝试自动登录还要多久(0 = 现在就可以试)。

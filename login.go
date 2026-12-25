@@ -19,15 +19,24 @@ type loginStatusT struct {
 
 var loginSt loginStatusT
 
-func loginSnapshot() map[string]interface{} {
+// loginRunVM 是登录流程的一帧状态(登录向导视图直接使用强类型字段)。
+type loginRunVM struct {
+	Running bool
+	Done    bool
+	Error   string
+	Courses int
+	Items   int
+}
+
+func loginSnapshot() loginRunVM {
 	loginSt.mu.Lock()
 	defer loginSt.mu.Unlock()
-	return map[string]interface{}{
-		"running": loginSt.running,
-		"done":    loginSt.done,
-		"error":   loginSt.errMsg,
-		"courses": loginSt.courses,
-		"items":   loginSt.items,
+	return loginRunVM{
+		Running: loginSt.running,
+		Done:    loginSt.done,
+		Error:   loginSt.errMsg,
+		Courses: loginSt.courses,
+		Items:   loginSt.items,
 	}
 }
 
@@ -42,30 +51,29 @@ func loginBusy() bool {
 // 从根上避开“关掉 headless 再开可见窗口”的 profile 锁竞态。
 // startLogin 标记开始并异步跑登录流程:返回时 loginSnapshot 已经是
 // running=true,轮询方不会把"还没开始"误判成"没在跑"。
-func startLogin() {
-	loginSt.mu.Lock()
-	if loginSt.running {
-		loginSt.mu.Unlock()
-		return
+// begin 抢占登录流程(已有一个在跑时返回 false),并重置上一轮结果。
+func (st *loginStatusT) begin() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if st.running {
+		return false
 	}
-	loginSt.running = true
-	loginSt.done = false
-	loginSt.errMsg = ""
-	loginSt.mu.Unlock()
-	go runLoginBody()
+	st.running = true
+	st.done = false
+	st.errMsg = ""
+	return true
+}
+
+func startLogin() {
+	if loginSt.begin() {
+		go runLoginBody()
+	}
 }
 
 func runLogin() {
-	loginSt.mu.Lock()
-	if loginSt.running {
-		loginSt.mu.Unlock()
-		return
+	if loginSt.begin() {
+		runLoginBody()
 	}
-	loginSt.running = true
-	loginSt.done = false
-	loginSt.errMsg = ""
-	loginSt.mu.Unlock()
-	runLoginBody()
 }
 
 func runLoginBody() {

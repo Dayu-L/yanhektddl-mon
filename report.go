@@ -237,6 +237,16 @@ func buildReport(courses []Course, items []Item, submitted map[string][]interfac
 	return rep
 }
 
+// buildSnapshotReport 从快照生成一份报告:补齐空 submitted map 并读取忽略清单。
+// 控制台报告、后台刷新报告、速查页数据都走这一条口径。
+func buildSnapshotReport(snap *Snapshot, days int) *Report {
+	submitted := snap.SubmittedExams
+	if submitted == nil {
+		submitted = map[string][]interface{}{}
+	}
+	return buildReport(snap.Courses, snap.Items, submitted, days, loadIgnored())
+}
+
 // ---------------------------------------------------------------- Markdown / CSV
 
 func mdTable(rows []*Row, now time.Time) string {
@@ -254,8 +264,8 @@ func mdTable(rows []*Row, now time.Time) string {
 	return b.String()
 }
 
-// writeReports 生成 ddl_report.md 与 ddl_report.csv
-func writeReports(rep *Report, urgentDays int) {
+// renderMarkdownReport 生成 ddl_report.md 的内容。
+func renderMarkdownReport(rep *Report, urgentDays int) string {
 	now := rep.Now
 	var L []string
 	L = append(L, "# 📌 乐学 / 智慧树 DDL 监控报告\n")
@@ -328,12 +338,15 @@ func writeReports(rep *Report, urgentDays int) {
 		L = append(L, mdTable(rep.Bucket.Done, now))
 		L = append(L, "</details>\n")
 	}
-	_ = os.WriteFile(reportMD, []byte(strings.Join(L, "\n")), 0o644)
+	return strings.Join(L, "\n")
+}
 
-	// ---------- CSV(utf-8-sig) ----------
+// writeCSVReport 生成 ddl_report.csv(utf-8-sig,Excel 直接打开不乱码)。
+func writeCSVReport(rep *Report) error {
+	now := rep.Now
 	f, err := os.Create(reportCSV)
 	if err != nil {
-		return
+		return err
 	}
 	defer f.Close()
 	f.Write([]byte{0xEF, 0xBB, 0xBF})
@@ -366,6 +379,17 @@ func writeReports(rep *Report, urgentDays int) {
 			c.End.Format("2006-01-02 15:04:05"), left, "", note, ""})
 	}
 	w.Flush()
+	return w.Error()
+}
+
+// writeReports 生成 ddl_report.md 与 ddl_report.csv。
+func writeReports(rep *Report, urgentDays int) {
+	if err := os.WriteFile(reportMD, []byte(renderMarkdownReport(rep, urgentDays)), 0o644); err != nil {
+		logger.Printf("[报告] 写 Markdown 失败:%v", err)
+	}
+	if err := writeCSVReport(rep); err != nil {
+		logger.Printf("[报告] 写 CSV 失败:%v", err)
+	}
 }
 
 // printSummary 控制台摘要(与 python print_summary 一致)

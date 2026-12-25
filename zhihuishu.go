@@ -232,11 +232,9 @@ func zhsItemFromTask(c zhsCourse, t zhsTask, queryStatus int) Item {
 	}
 }
 
-// zhsWantedLists 本次要拉哪些 (taskType, status) 组合。
-// 全量扫描:作业/考试的待办侧与「已完成/已结束」侧都拉,与乐学侧口径一致。
-// 话题讨论只拉待办侧:已结束的讨论没有提交动作,是否完成由 isReply 判定。
-// zhsWantedLists 要拉的任务列表:未完成 + 已完成(作业/考试)+ 话题讨论。
-// 全量扫描是唯一模式,已完成那两组一直要 —— 否则速查页看不到已交/漏交。
+// zhsWantedLists 要拉的任务列表:作业/考试的待办侧与已完成侧都拉
+// (与乐学口径一致,否则速查页看不到已交/漏交);话题讨论只拉待办侧 ——
+// 已结束的讨论没有提交动作,是否完成由 isReply 判定。
 func zhsWantedLists() [][2]int {
 	return [][2]int{
 		{zhsTaskHomework, 0},
@@ -339,28 +337,19 @@ func pollZhsLogin(s *browserSession, timeout time.Duration) bool {
 	deadline := start.Add(timeout)
 	lastWhy := ""
 	lastNote := start
-	var failingSince time.Time
+	var recovery tabRecovery
 	for time.Now().Before(deadline) {
 		ok, why, err := zhsLoginProbeOnce(s)
 		switch {
 		case err != nil:
 			// 页面正在跳转(或已被关掉):连续 pollFailTO 拿不到上下文才重开,
 			// 否则重开会把用户刚输进去的账号密码刷掉。
-			if failingSince.IsZero() {
-				failingSince = time.Now()
-			}
-			if time.Since(failingSince) >= pollFailTO {
-				if rerr := s.resetTab(); rerr == nil {
-					_ = s.navigateFast(zhsLoginEntryURL)
-					s.bringToFront()
-				}
-				failingSince = time.Time{}
-			}
+			recovery.fail(s, zhsLoginEntryURL)
 		case ok:
 			logger.Printf("[智慧树] 登录完成(页面探测)")
 			return true
 		default:
-			failingSince = time.Time{}
+			recovery.ok()
 			if why != lastWhy {
 				logger.Printf("[智慧树] 等待登录:%s(页面 %s)", why, s.pageHost())
 				lastWhy = why
@@ -701,8 +690,7 @@ func collectZhsAI(s *browserSession) ([]Course, []Item, error) {
 	// 万一以后改版只在课程页注入,这里会回侉 no-sdk —— 再按需补一次深链跳转。
 	lists := zhsWantedLists()
 	var outCourses []Course
-	var outItems []Item
-	seen := map[string]bool{} // "zy#任务id" -> 已收录(待办侧与已完成侧可能重合)
+	var collected itemCollector
 	for _, c := range courses {
 		if c.CourseID == "" {
 			continue
@@ -715,18 +703,12 @@ func collectZhsAI(s *browserSession) ([]Course, []Item, error) {
 		}
 		for _, l := range lists {
 			for _, t := range got[fmt.Sprintf("%d:%d", l[0], l[1])] {
-				it := zhsItemFromTask(c, t, l[1])
-				key := ignoreKey(it.Zy, idString(it.ID))
-				if seen[key] {
-					continue
-				}
-				seen[key] = true
-				outItems = append(outItems, it)
+				collected.add(zhsItemFromTask(c, t, l[1]))
 			}
 		}
 		outCourses = append(outCourses, zhsCourseToCourse(c))
 	}
-	return outCourses, outItems, nil
+	return outCourses, collected.items, nil
 }
 
 // logZhsSkip 统一的「跳过智慧树」日志。登录提示由调用方根据场景决定是否打印

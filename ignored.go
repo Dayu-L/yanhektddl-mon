@@ -1,11 +1,8 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
-	"path/filepath"
 	"sync"
 )
 
@@ -36,15 +33,6 @@ type ignoredFile struct {
 
 var ignoredMu sync.Mutex
 
-// altIgnoredPath 程序目录不可写时的回退位置(与 settings 一致)。
-func altIgnoredPath() string {
-	local := os.Getenv("LOCALAPPDATA")
-	if local == "" {
-		return ""
-	}
-	return filepath.Join(local, "YanhektDDL", "ignored.json")
-}
-
 // loadIgnored 读取忽略清单。文件很小且调用频率低(每次渲染/报告一次),
 // 直接读盘不做缓存,避免“改了文件界面不知道”的一致性问题。
 // 文件损坏时按空清单处理(用户最多损失一次点击)。
@@ -52,24 +40,13 @@ func loadIgnored() map[string]bool {
 	ignoredMu.Lock()
 	defer ignoredMu.Unlock()
 	out := map[string]bool{}
-	for _, p := range []string{filepath.Join(base, "ignored.json"), altIgnoredPath()} {
-		if p == "" {
-			continue
-		}
-		b, err := os.ReadFile(p)
-		if err != nil {
-			continue
-		}
-		var f ignoredFile
-		if json.Unmarshal(b, &f) != nil {
-			continue
-		}
+	var f ignoredFile
+	if loadJSON(dataPaths("ignored.json"), &f) {
 		for _, k := range f.Ignored {
 			if k != "" {
 				out[k] = true
 			}
 		}
-		break // 只读第一个存在的文件(与 settings 的加载策略一致)
 	}
 	return out
 }
@@ -85,53 +62,32 @@ func setIgnored(key string, ignored bool) error {
 	ignoredMu.Lock()
 	defer ignoredMu.Unlock()
 
-	for _, p := range []string{filepath.Join(base, "ignored.json"), altIgnoredPath()} {
-		if p == "" {
-			continue
-		}
-		f := ignoredFile{}
-		if b, err := os.ReadFile(p); err == nil {
-			_ = json.Unmarshal(b, &f) // 损坏文件按空清单重建
-		}
-		list := f.Ignored
-		if ignored {
-			found := false
-			for _, k := range list {
-				if k == key {
-					found = true
-					break
-				}
+	var f ignoredFile
+	loadJSON(dataPaths("ignored.json"), &f) // 文件损坏按空清单重建
+	list := f.Ignored
+	if ignored {
+		found := false
+		for _, k := range list {
+			if k == key {
+				found = true
+				break
 			}
-			if !found {
-				list = append(list, key)
+		}
+		if !found {
+			list = append(list, key)
+		}
+	} else {
+		out := list[:0]
+		for _, k := range list {
+			if k != key {
+				out = append(out, k)
 			}
-		} else {
-			out := list[:0]
-			for _, k := range list {
-				if k != key {
-					out = append(out, k)
-				}
-			}
-			list = out
 		}
-		f.Ignored = list
-		b, err := json.MarshalIndent(f, "", "  ")
-		if err != nil {
-			return err
-		}
-		b = append(b, '\n')
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			continue
-		}
-		tmp := p + ".tmp"
-		if err := os.WriteFile(tmp, b, 0o644); err != nil {
-			continue
-		}
-		if err := os.Rename(tmp, p); err != nil {
-			os.Remove(tmp)
-			continue
-		}
-		return nil
+		list = out
 	}
-	return fmt.Errorf("没有可用的忽略清单文件位置")
+	f.Ignored = list
+	if err := saveJSON(dataPaths("ignored.json"), f); err != nil {
+		return fmt.Errorf("没有可用的忽略清单文件位置:%w", err)
+	}
+	return nil
 }

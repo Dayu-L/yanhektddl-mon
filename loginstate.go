@@ -8,10 +8,7 @@ package main
 // 记录刻意只存布尔 + 时间 + 原因,不存任何账号/会话内容。
 
 import (
-	"encoding/json"
 	"fmt"
-	"os"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -34,6 +31,17 @@ type loginStatusDoc struct {
 	Sources map[string]sourceState `json:"sources"`
 }
 
+// loginStatusView 是设置页与测试读取的一份强类型快照
+// (取代原来的 map[string]interface{},去掉一堆易错的类型断言)。
+type loginStatusView struct {
+	Sources        map[string]sourceState
+	Checking       bool
+	SourceLogin    bool
+	SourceLoginKey string
+	Message        string
+	MessageAt      string
+}
+
 var (
 	loginStatusMu   sync.Mutex
 	loginStatusData *loginStatusDoc // 懒加载缓存(base 变化只在测试里发生)
@@ -43,8 +51,6 @@ var (
 	loginMsg        string          // 给设置页的提示(仅 loginStatusMu 下读写)
 	loginMsgAt      string          // 提示产生的时间,过旧的提示页面会忽略
 )
-
-func loginStatusPath() string { return filepath.Join(base, "login_status.json") }
 
 func sourceName(key string) string {
 	switch key {
@@ -70,25 +76,16 @@ func loadLoginStatusLocked() *loginStatusDoc {
 		return loginStatusData
 	}
 	doc := &loginStatusDoc{Sources: map[string]sourceState{}}
-	if b, err := os.ReadFile(loginStatusPath()); err == nil {
-		var d loginStatusDoc
-		if json.Unmarshal(b, &d) == nil && d.Sources != nil {
-			doc = &d
-		}
+	var d loginStatusDoc
+	if loadJSON(dataPaths("login_status.json"), &d) && d.Sources != nil {
+		doc = &d
 	}
 	loginStatusData = doc
 	return doc
 }
 
 func saveLoginStatusLocked() error {
-	b, err := json.MarshalIndent(loginStatusData, "", "  ")
-	if err != nil {
-		return err
-	}
-	if err := os.WriteFile(loginStatusPath(), append(b, '\n'), 0o644); err != nil {
-		return err
-	}
-	return nil
+	return saveJSON(dataPaths("login_status.json"), loginStatusData)
 }
 
 func setLoginMessage(msg string) {
@@ -138,8 +135,8 @@ func zhsLoginIssue() string {
 	return ""
 }
 
-// loginStatusSnapshot 设置页用:三路最近结论 + 三个动作的进行状态 + 提示。
-func loginStatusSnapshot() map[string]interface{} {
+// loginStatusSnapshot 设置页用:各路最近结论 + 动作进行状态 + 提示。
+func loginStatusSnapshot() loginStatusView {
 	loginStatusMu.Lock()
 	defer loginStatusMu.Unlock()
 	doc := loadLoginStatusLocked()
@@ -147,13 +144,13 @@ func loginStatusSnapshot() map[string]interface{} {
 	for k, v := range doc.Sources {
 		src[k] = v
 	}
-	return map[string]interface{}{
-		"sources":          src,
-		"checking":         loginCheckBusy.Load(),
-		"source_login":     loginSourceBusy.Load(),
-		"source_login_key": loginSourceKey,
-		"message":          loginMsg,
-		"message_at":       loginMsgAt,
+	return loginStatusView{
+		Sources:        src,
+		Checking:       loginCheckBusy.Load(),
+		SourceLogin:    loginSourceBusy.Load(),
+		SourceLoginKey: loginSourceKey,
+		Message:        loginMsg,
+		MessageAt:      loginMsgAt,
 	}
 }
 
@@ -357,7 +354,8 @@ func finishLoginMessage(snap *Snapshot, res *collectResult) {
 		}
 	}
 	for _, it := range snap.Items {
-		if strings.HasPrefix(it.Kind, "ai_") {
+		// 归一后 kind 已收敛成 homework/exam/topic,来源只能按 zy 前缀判。
+		if platformOf(it.Zy) == platformZhs {
 			items++
 		}
 	}

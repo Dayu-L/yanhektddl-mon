@@ -18,15 +18,6 @@ import (
 	"github.com/egoist/mygo/ui"
 )
 
-// loginRunVM 是登录流程的一帧状态(loginSnapshot 的强类型版)。
-type loginRunVM struct {
-	Running bool
-	Done    bool
-	Error   string
-	Courses int
-	Items   int
-}
-
 // loginBackend 把登录向导要访问的世界收成函数(同 settingsBackend 的思路):
 // 生产绑定到真实登录流程,测试用 fake,不碰磁盘、不开浏览器。
 type loginBackend struct {
@@ -83,27 +74,6 @@ func realSaveLoginCreds(sid, pwd string) (enabled, partial bool, err error) {
 	return true, false, nil
 }
 
-func loginRunVMFromSnapshot() loginRunVM {
-	raw := loginSnapshot()
-	vm := loginRunVM{}
-	if v, ok := raw["running"].(bool); ok {
-		vm.Running = v
-	}
-	if v, ok := raw["done"].(bool); ok {
-		vm.Done = v
-	}
-	if v, ok := raw["error"].(string); ok {
-		vm.Error = v
-	}
-	if v, ok := raw["courses"].(int); ok {
-		vm.Courses = v
-	}
-	if v, ok := raw["items"].(int); ok {
-		vm.Items = v
-	}
-	return vm
-}
-
 func realLoginBackend(fromBanner bool) *loginBackend {
 	cur := currentSettings()
 	sid := strings.TrimSpace(cur.SchoolSid)
@@ -120,7 +90,7 @@ func realLoginBackend(fromBanner bool) *loginBackend {
 			startLogin()
 			return nil
 		},
-		Status:       loginRunVMFromSnapshot,
+		Status:       loginSnapshot,
 		OpenSettings: openSettingsWindow,
 		OpenDashboard: func() {
 			openWindow()

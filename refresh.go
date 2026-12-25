@@ -73,12 +73,7 @@ const refreshDays = 3
 // writeReportsFromSnapshot 把一次抓取结果写成 Markdown/CSV 报告。
 // 后台刷新与「登录后立刻抓一次」共用。
 func writeReportsFromSnapshot(snap *Snapshot, days int) {
-	submitted := snap.SubmittedExams
-	if submitted == nil {
-		submitted = map[string][]interface{}{}
-	}
-	rep := buildReport(snap.Courses, snap.Items, submitted, days, loadIgnored())
-	writeReports(rep, days)
+	writeReports(buildSnapshotReport(snap, days), days)
 }
 
 func refreshRunning() bool {

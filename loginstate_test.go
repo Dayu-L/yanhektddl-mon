@@ -26,10 +26,7 @@ func TestLoginStateRoundTrip(t *testing.T) {
 	recordSource(sourceEclass, true, "")
 	recordSource(sourceZhs, false, "未登录或会话已失效")
 
-	src, ok := loginStatusSnapshot()["sources"].(map[string]sourceState)
-	if !ok {
-		t.Fatalf("sources 应为 map[string]sourceState")
-	}
+	src := loginStatusSnapshot().Sources
 	if s := src[sourceEclass]; !s.OK || s.CheckedAt == "" {
 		t.Fatalf("乐学应记为已登录且带检查时间,实际 %+v", s)
 	}
@@ -44,7 +41,7 @@ func TestLoginStateRoundTrip(t *testing.T) {
 
 	// 清缓存后应能从盘上读回同一结论
 	reset()
-	again := loginStatusSnapshot()["sources"].(map[string]sourceState)
+	again := loginStatusSnapshot().Sources
 	if again[sourceEclass].CheckedAt != src[sourceEclass].CheckedAt {
 		t.Fatalf("重读后乐学的检查时间应一致")
 	}
@@ -70,7 +67,7 @@ func TestLoginStateCorruptFile(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(base, "login_status.json"), []byte("not json"), 0o644); err != nil {
 		t.Fatalf("写坏文件失败:%v", err)
 	}
-	src := loginStatusSnapshot()["sources"].(map[string]sourceState)
+	src := loginStatusSnapshot().Sources
 	if len(src) != 0 {
 		t.Fatalf("损坏文件应被忽略,实际读到 %d 项", len(src))
 	}
@@ -97,7 +94,7 @@ func TestCheckLoginSourcesSmoke(t *testing.T) {
 	if msg := checkLoginSources(); msg != "" {
 		t.Skipf("本次探测未完成(环境限制):%s", msg)
 	}
-	src := loginStatusSnapshot()["sources"].(map[string]sourceState)
+	src := loginStatusSnapshot().Sources
 	for _, k := range []string{sourceEclass, sourceZhs} {
 		s, ok := src[k]
 		if !ok || s.CheckedAt == "" {

@@ -404,6 +404,38 @@ func (r zhsAPIResult) authFailed() bool {
 		(r.Status >= 300 && r.Status < 400)
 }
 
+// postSecret 把 payload 加密成 secretStr 并 POST 到网关。
+// 网络错误原样返回;HTTP 401/403/30x 统一转成 errZhsNotLoggedIn。
+func (h *zhsHTTP) postSecret(endpoint, payload string) (zhsAPIResult, error) {
+	secret, err := aesSecret(payload, zhsShareAESKey, zhsSiteAESIv)
+	if err != nil {
+		return zhsAPIResult{}, err
+	}
+	res, err := h.postFormResult(endpoint, secret)
+	if err != nil {
+		return zhsAPIResult{}, err
+	}
+	if res.authFailed() {
+		return res, fmt.Errorf("%w(HTTP %d)", errZhsNotLoggedIn, res.Status)
+	}
+	return res, nil
+}
+
+// fetchSecretList 加密 payload 拉一个列表接口并解析。
+// 把「加密 -> POST -> 鉴权判定 -> 解析」这条重复流程收成一处,
+// 解析失败时带上 HTTP 状态与响应片段,日志才看得出拿到的是登录页还是 JSON 变脏。
+func fetchSecretList[T any](h *zhsHTTP, endpoint, payload string, parse func(string) ([]T, error)) ([]T, error) {
+	res, err := h.postSecret(endpoint, payload)
+	if err != nil {
+		return nil, err
+	}
+	list, perr := parse(res.Body)
+	if perr != nil {
+		return nil, fmt.Errorf("HTTP %d:%w(响应前 160 字节:%q)", res.Status, perr, head(res.Body, 700))
+	}
+	return list, nil
+}
+
 // ---------------------------------------------------------------- 抓取流程
 
 // collectZhsShare 抓共享课的作业与考试。
@@ -418,16 +450,9 @@ func collectZhsShare(s *browserSession) ([]Course, []Item, error) {
 	//    未交的补交项,全量扫描把它们一并算进来)
 	var courses []zhsShareCourse
 	for _, st := range []int{0, 1} {
-		secret, err := aesSecret(zhsShareCoursePayload(st), zhsSiteAESKey, zhsSiteAESIv)
+		res, err := h.postSecret(zhsShareCourseAPI, zhsShareCoursePayload(st))
 		if err != nil {
 			return nil, nil, err
-		}
-		res, err := h.postFormResult(zhsShareCourseAPI, secret)
-		if err != nil {
-			return nil, nil, err
-		}
-		if res.authFailed() {
-			return nil, nil, fmt.Errorf("%w(HTTP %d)", errZhsNotLoggedIn, res.Status)
 		}
 		cs, perr := parseZhsShareCourses(res.Body)
 		if perr != nil {
@@ -448,46 +473,39 @@ func collectZhsShare(s *browserSession) ([]Course, []Item, error) {
 	// 3) 逐课拉作业与考试:待办侧 + 已完成侧都要(漏交/已交都要进速查页)
 	flags := []int{zhsFlagPending, zhsFlagFinished}
 	var outCourses []Course
-	var outItems []Item
-	seen := map[string]bool{}
+	var collected itemCollector
 	for _, c := range courses {
 		courseID, recruitID := string(c.CourseID), string(c.RecruitID)
 		if courseID == "" || recruitID == "" {
 			continue
 		}
 		for _, flag := range flags {
-			if list, err := h.fetchHomework(c, flag); err != nil {
+			hwPayload := zhsShareHomeworkPayload(recruitID, courseID, flag)
+			if list, err := fetchSecretList(h, zhsShareHomeworkAPI, hwPayload, parseZhsHomework); err != nil {
 				if errors.Is(err, errZhsNotLoggedIn) {
 					return nil, nil, err
 				}
 				logger.Printf("[智慧树] 共享课作业 %s(flag=%d):%v", courseID, flag, err)
 			} else {
 				for _, hw := range list {
-					it := zhsShareHomeworkItem(c, hw, flag)
-					if k := ignoreKey(it.Zy, idString(it.ID)); !seen[k] {
-						seen[k] = true
-						outItems = append(outItems, it)
-					}
+					collected.add(zhsShareHomeworkItem(c, hw, flag))
 				}
 			}
-			if list, err := h.fetchExams(c, flag); err != nil {
+			examPayload := zhsShareExamPayload(recruitID, courseID, flag)
+			if list, err := fetchSecretList(h, zhsShareExamAPI, examPayload, parseZhsExams); err != nil {
 				if errors.Is(err, errZhsNotLoggedIn) {
 					return nil, nil, err
 				}
 				logger.Printf("[智慧树] 共享课考试 %s(flag=%d):%v", courseID, flag, err)
 			} else {
 				for _, ex := range list {
-					it := zhsShareExamItem(c, ex, flag)
-					if k := ignoreKey(it.Zy, idString(it.ID)); !seen[k] {
-						seen[k] = true
-						outItems = append(outItems, it)
-					}
+					collected.add(zhsShareExamItem(c, ex, flag))
 				}
 			}
 		}
 		outCourses = append(outCourses, zhsShareCourseToCourse(c))
 	}
-	return outCourses, outItems, nil
+	return outCourses, collected.items, nil
 }
 
 // zhsEnsureExamGateways 确保作业/考试网关可用,并返回带上最新 Cookie 的客户端。
@@ -562,45 +580,6 @@ func zhsGatewayReady(h *zhsHTTP, endpoint, payload string) bool {
 func looksLikeHTML(body string) bool {
 	trimmed := strings.TrimSpace(body)
 	return strings.HasPrefix(trimmed, "<")
-}
-
-// fetchHomework / fetchExams 单次拉取,把「应答不是 200」也转成可读的错误。
-func (h *zhsHTTP) fetchHomework(c zhsShareCourse, flag int) ([]zhsHomework, error) {
-	secret, err := aesSecret(zhsShareHomeworkPayload(string(c.RecruitID), string(c.CourseID), flag), zhsShareAESKey, zhsSiteAESIv)
-	if err != nil {
-		return nil, err
-	}
-	res, err := h.postFormResult(zhsShareHomeworkAPI, secret)
-	if err != nil {
-		return nil, err
-	}
-	if res.authFailed() {
-		return nil, fmt.Errorf("%w(HTTP %d)", errZhsNotLoggedIn, res.Status)
-	}
-	list, perr := parseZhsHomework(res.Body)
-	if perr != nil {
-		return nil, fmt.Errorf("HTTP %d:%w(响应前 160 字节:%q)", res.Status, perr, head(res.Body, 700))
-	}
-	return list, nil
-}
-
-func (h *zhsHTTP) fetchExams(c zhsShareCourse, flag int) ([]zhsExam, error) {
-	secret, err := aesSecret(zhsShareExamPayload(string(c.RecruitID), string(c.CourseID), flag), zhsShareAESKey, zhsSiteAESIv)
-	if err != nil {
-		return nil, err
-	}
-	res, err := h.postFormResult(zhsShareExamAPI, secret)
-	if err != nil {
-		return nil, err
-	}
-	if res.authFailed() {
-		return nil, fmt.Errorf("%w(HTTP %d)", errZhsNotLoggedIn, res.Status)
-	}
-	list, perr := parseZhsExams(res.Body)
-	if perr != nil {
-		return nil, fmt.Errorf("HTTP %d:%w(响应前 160 字节:%q)", res.Status, perr, head(res.Body, 700))
-	}
-	return list, nil
 }
 
 // head 取响应体前 n 个字节,用于把「其实拿到的是 HTML」这类问题写进日志。

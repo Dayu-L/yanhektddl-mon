@@ -142,33 +142,22 @@ func freshLoginMessage(msg, msgAt string, checking, sourceLogin bool) string {
 	return ""
 }
 
-// loginVMFromSnapshot 把 loginStatusSnapshot() 的 map 转成强类型视图。
+// loginVMFromSnapshot 把 loginStatusSnapshot() 转成设置页的登录状态视图。
 func loginVMFromSnapshot() loginVM {
-	raw := loginStatusSnapshot()
-	vm := loginVM{}
-	if v, ok := raw["checking"].(bool); ok {
-		vm.Checking = v
-	}
-	if v, ok := raw["source_login"].(bool); ok {
-		vm.SourceLogin = v
-	}
-	if v, ok := raw["source_login_key"].(string); ok {
-		vm.SourceKey = v
-	}
-	msg, _ := raw["message"].(string)
-	msgAt, _ := raw["message_at"].(string)
-	vm.Message = freshLoginMessage(msg, msgAt, vm.Checking, vm.SourceLogin)
-	var recorded map[string]sourceState
-	if m, ok := raw["sources"].(map[string]sourceState); ok {
-		recorded = m
+	view := loginStatusSnapshot()
+	vm := loginVM{
+		Checking:    view.Checking,
+		SourceLogin: view.SourceLogin,
+		SourceKey:   view.SourceLoginKey,
+		Message:     freshLoginMessage(view.Message, view.MessageAt, view.Checking, view.SourceLogin),
 	}
 	for _, meta := range settingsSources {
 		st := loginSourceVM{Key: meta.Key}
-		if s, ok := recorded[meta.Key]; ok {
+		if recorded, ok := view.Sources[meta.Key]; ok {
 			st.Rated = true
-			st.OK = s.OK
-			st.Why = s.Why
-			st.RelTime = relTimeText(s.CheckedAt, time.Now())
+			st.OK = recorded.OK
+			st.Why = recorded.Why
+			st.RelTime = relTimeText(recorded.CheckedAt, time.Now())
 		}
 		vm.Sources = append(vm.Sources, st)
 	}

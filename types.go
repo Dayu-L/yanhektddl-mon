@@ -80,7 +80,6 @@ type Report struct {
 	Closes []CloseInfo
 }
 
-// idString 把 JS 传来的 id(可能是数字或字符串)规范成字符串
 // platformOf 由任务的 zy 前缀判定数据来源。
 // 乐学(zy-cdc)的任务 zy 是纯数字课程号;智慧树的带平台前缀(见 zhihuishu.go)。
 func platformOf(zy string) string {
@@ -90,6 +89,27 @@ func platformOf(zy string) string {
 	return platformEclass
 }
 
+// itemCollector 按「zy#任务id」去重收集任务:同一任务的待办侧与已完成侧
+// 可能同时返回,各数据源在采集出口都用它去重。
+type itemCollector struct {
+	seen  map[string]bool
+	items []Item
+}
+
+// add 收录一条任务(已存在的忽略键自动跳过)。
+func (c *itemCollector) add(it Item) {
+	if c.seen == nil {
+		c.seen = map[string]bool{}
+	}
+	key := ignoreKey(it.Zy, idString(it.ID))
+	if c.seen[key] {
+		return
+	}
+	c.seen[key] = true
+	c.items = append(c.items, it)
+}
+
+// idString 把 JS 传来的 id(可能是数字或字符串)规范成字符串。
 func idString(v interface{}) string {
 	switch x := v.(type) {
 	case string:

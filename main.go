@@ -164,11 +164,7 @@ func fetchOnce(days int, visible, withNotify bool) bool {
 		fmt.Printf("[!] 抓取失败:%v\n", err)
 		return false
 	}
-	submitted := snap.SubmittedExams
-	if submitted == nil {
-		submitted = map[string][]interface{}{}
-	}
-	rep := buildReport(snap.Courses, snap.Items, submitted, days, loadIgnored())
+	rep := buildSnapshotReport(snap, days)
 	writeReports(rep, days)
 	printSummary(rep, days)
 
@@ -193,11 +189,7 @@ func reportFromSnapshot(path string, days int) bool {
 		fmt.Printf("[错误] 读取快照失败:%v\n", err)
 		return false
 	}
-	submitted := snap.SubmittedExams
-	if submitted == nil {
-		submitted = map[string][]interface{}{}
-	}
-	rep := buildReport(snap.Courses, snap.Items, submitted, days, loadIgnored())
+	rep := buildSnapshotReport(snap, days)
 	writeReports(rep, days)
 	printSummary(rep, days)
 	return !hasUrgent(rep)
