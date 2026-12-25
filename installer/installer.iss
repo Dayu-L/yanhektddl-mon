@@ -40,7 +40,6 @@ Name: "chinese"; MessagesFile: "ChineseSimplified.isl"
 
 [Tasks]
 Name: "desktopicon"; Description: "创建桌面快捷方式(&D)"; Flags: checkedonce
-Name: "dailytask"; Description: "开启每天 9:00 自动巡检提醒(&M)"; Flags: checkedonce
 
 [Files]
 Source: "..\build\yanhektddl.exe"; DestDir: "{app}"; Flags: ignoreversion
@@ -51,34 +50,55 @@ Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFile
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; IconFilename: "{app}\app.ico"; Tasks: desktopicon
 
 [Run]
-; 注册每日巡检(静默执行,不弹黑窗)
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--install-task"; Tasks: dailytask; \
-  Flags: runhidden; StatusMsg: "正在注册每日巡检任务…"
 ; 安装完成后启动(复选框)
 Filename: "{app}\{#MyAppExeName}"; Description: "启动 {#MyAppName}"; \
   Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
-; 顺序:先停运行中的服务,再删计划任务,最后由 Inno 删除程序文件
-Filename: "taskkill"; Parameters: "/IM {#MyAppExeName} /F"; Flags: runhidden; RunOnceId: "KillApp"
-Filename: "{app}\{#MyAppExeName}"; Parameters: "--uninstall-task"; Flags: runhidden; RunOnceId: "DelTask"
+; 计划任务直接删(不依赖 exe 还能正常启动);进程与孤儿浏览器由 [Code] 清理
+Filename: "schtasks"; Parameters: "/Delete /TN YanhektDDLMonitor /F"; Flags: runhidden; RunOnceId: "DelTask"
 
 [UninstallDelete]
 ; 登录数据(下述 [Code] 会询问)除外,只自动删程序日志
 Type: files; Name: "{app}\server.log"
 
 [Code]
-// 停掉主程序 + 占用本程序 browser_profile 的抓取浏览器(强杀主程序后会遗留孤儿 Edge,
-// 不处理则数据删除/目录移除会因文件锁失败)
+// 停掉本目录的主程序 + 占用本目录 browser_profile 的抓取浏览器。
+// 先 --quit 优雅退出;再按可执行文件路径精确兜底强杀(避免误杀其它目录的便携版),
+// 顺带清掉强杀主程序后遗留的孤儿 Edge,并等进程退出后返回,避免删数据时仍被文件锁。
 procedure KillAppAndStaleBrowsers;
 var
   rc: Integer;
+  killScript: string;
+  ps1: string;
 begin
-  Exec(ExpandConstant('{cmd}'), '/C taskkill /IM yanhektddl.exe /F',
-    '', SW_HIDE, ewWaitUntilTerminated, rc);
-  Exec('powershell.exe',
-    '-NoProfile -Command "Get-CimInstance Win32_Process | Where-Object { ($_.Name -eq ''msedge.exe'' -or $_.Name -eq ''chrome.exe'') -and $_.CommandLine -like ''*' + ExpandConstant('{app}') + '\browser_profile*'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }"',
-    '', SW_HIDE, ewWaitUntilTerminated, rc);
+  if FileExists(ExpandConstant('{app}\{#MyAppExeName}')) then
+    Exec(ExpandConstant('{app}\{#MyAppExeName}'), '--quit', '', SW_HIDE,
+      ewWaitUntilTerminated, rc);
+
+  killScript :=
+    'param([string]$AppDir)' + #13#10 +
+    '$exe = Join-Path $AppDir "yanhektddl.exe"' + #13#10 +
+    '$prof = Join-Path $AppDir "browser_profile"' + #13#10 +
+    'Get-CimInstance Win32_Process | Where-Object {' + #13#10 +
+    '  ($_.Name -eq "yanhektddl.exe" -and $_.ExecutablePath -ieq $exe) -or' + #13#10 +
+    '  (($_.Name -eq "msedge.exe" -or $_.Name -eq "chrome.exe") -and $_.CommandLine -like ("*" + $prof + "*"))' + #13#10 +
+    '} | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue; Wait-Process -Id $_.ProcessId -Timeout 3 -ErrorAction SilentlyContinue }' + #13#10;
+  ps1 := ExpandConstant('{tmp}\yanhekt-kill.ps1');
+  if SaveStringToFile(ps1, killScript, False) then
+  begin
+    Exec('powershell.exe',
+      '-NoProfile -ExecutionPolicy Bypass -File "' + ps1 + '" "' + ExpandConstant('{app}') + '"',
+      '', SW_HIDE, ewWaitUntilTerminated, rc);
+    DeleteFile(ps1);
+  end;
+end;
+
+// 覆盖安装/升级前先停旧版本,避免托盘程序占住 exe 导致替换失败
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+begin
+  KillAppAndStaleBrowsers;
+  Result := '';
 end;
 
 procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
@@ -88,13 +108,18 @@ begin
   // 静默卸载(/VERYSILENT)不弹窗,默认保留数据
   if UninstallSilent then exit;
   if MsgBox('是否保留用户数据?'
-      + #13#10 + '保留:browser_profile(登录会话)、ddl_data.json、ddl_report.*(推荐)'
-      + #13#10 + '删除:登录会话与报告一并清除,卸载后不残留任何数据',
+      + #13#10 + '保留:browser_profile(登录会话)、settings.json(设置/凭据)、ddl_data.json、ddl_report.*(推荐)'
+      + #13#10 + '删除:以上全部数据一并清除,卸载后不残留任何数据',
       mbConfirmation, MB_YESNO) = IDNO then
   begin
     DelTree(ExpandConstant('{app}\browser_profile'), True, True, True);
     DeleteFile(ExpandConstant('{app}\ddl_data.json'));
     DeleteFile(ExpandConstant('{app}\ddl_report.md'));
     DeleteFile(ExpandConstant('{app}\ddl_report.csv'));
+    DeleteFile(ExpandConstant('{app}\settings.json'));
+    DeleteFile(ExpandConstant('{app}\login_status.json'));
+    DeleteFile(ExpandConstant('{app}\ignored.json'));
+    DeleteFile(ExpandConstant('{app}\autologin_state.json'));
+    DelTree(ExpandConstant('{localappdata}\YanhektDDL'), True, True, True);
   end;
 end;

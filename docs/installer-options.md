@@ -6,7 +6,7 @@
 ## 0. 结论
 
 1. **短期继续用 Inno Setup,不换安装栈。** 本项目有三条"非标准安装诉求"
-   (注册计划任务、卸载前杀主进程+孤儿 Edge、询问保留数据),Inno 用
+   (卸载前杀主进程+孤儿 Edge、询问保留数据),Inno 用
    `[Tasks]/[Run]/[UninstallRun]/[Code]` 四段声明就写完了;换成别家要么重写
    一遍脚本,要么根本做不到。
 2. **自动更新单独解决,不要为了更新而换安装器。** 推荐"Inno + 自研静默升级"
@@ -26,7 +26,7 @@
 | # | 需求 | 说明 |
 |---|---|---|
 | R1 | 免管理员、装到用户可写目录 | `{localappdata}\Programs\YanhektDDL`;运行数据(`browser_profile/`、报告)就写在 exe 旁,且将来自动更新要求安装目录可写 |
-| R2 | 安装时**按勾选**注册计划任务 | `[Tasks] dailytask` → `[Run] --install-task`(静默) |
+| R2 | 安装时不强制注册计划任务 | 自动巡检由程序设置页按需开启(`--install-task` 仅保留为命令行入口) |
 | R3 | 卸载时先杀主进程,再删计划任务,再删文件 | `[UninstallRun]` + `[Code]` 里额外清掉"命令行带本程序 browser_profile 的 msedge/chrome"(强杀主进程后的孤儿) |
 | R4 | 卸载时**询问**是否保留数据,静默卸载默认保留 | `[Code] CurUninstallStepChanged` |
 | R5 | 中文界面、许可页、桌面图标可选、装完启动 | Inno 内置 |
@@ -136,7 +136,7 @@
    里的旧 Inno 卸载串,`customInit` 阶段 `/VERYSILENT` 静默卸旧版(数据保留),
    再装 NSIS;两级安装器目录不同(`YanhektDDL` vs mygo 的 slug 目录)时尤其要处理;
 3. **NSIS 钩子**:`windows.installerInclude` →
-   `customInstall`(`ExecWait "$INSTDIR\yanhektddl.exe" --install-task`)、
+   `customInstall`(仅启动/写快捷方式,不再安装时注册计划任务)、
    `customUnInstallBefore`(taskkill + `--uninstall-task`)、
    `customUnInstall`(询问是否保留数据);
 4. **私钥管理**:`mygo keygen` 生成的 `mygo-update.key` 只放发布机/密钥库

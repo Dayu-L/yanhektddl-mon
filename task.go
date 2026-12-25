@@ -35,8 +35,11 @@ func taskExists() bool {
 	return exec.Command("schtasks", "/Query", "/TN", taskName).Run() == nil
 }
 
-// uninstallTask 删除计划任务
+// uninstallTask 删除计划任务(任务本来就不存在时视为成功,保证卸载/清理可重复执行)
 func uninstallTask() error {
+	if !taskExists() {
+		return nil
+	}
 	out, err := exec.Command("schtasks", "/Delete", "/F", "/TN", taskName).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("schtasks 失败:%v:%s", err, string(out))

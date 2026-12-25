@@ -74,14 +74,14 @@ $readme = @"
 延河课堂 DDL 便携版 v$Version
 
 1. 双击 yanhektddl.exe 即可使用(无需安装;首次运行会打开登录向导)。
-2. 想要桌面快捷方式:双击「创建桌面快捷方式.bat」。
+2. 想要桌面快捷方式:右键 yanhektddl.exe →「发送到」→「桌面快捷方式」。
 3. 不想用了:先在托盘右键「退出」,再双击「卸载.bat」清理计划任务与快捷方式,
-   最后把整个文件夹删掉即可。
+   最后手动删除整个文件夹即可。
 4. 登录会话、课程与作业数据都只保存在本文件夹内,不会上传任何服务器。
 5. 完整说明与更新:https://github.com/Dayu-L/yanhektddl-mon
 
-运行环境:Windows 10/11 64 位;窗口需要 Microsoft Edge WebView2 运行时
-(Win11 自带),抓取数据用系统自带的 Microsoft Edge。
+运行环境:Windows 10/11 64 位;抓取数据用系统自带的 Microsoft Edge
+(缺 Edge 时尝试 Chrome)。
 "@
 # 与 scripts/*.bat 保持一致:GBK + CRLF,老版记事本/cmd type 都不会乱码
 [IO.File]::WriteAllText((Join-Path $staging "使用说明.txt"), ($readme -replace "`n", "`r`n"),
