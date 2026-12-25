@@ -111,6 +111,10 @@ func findBrowserBin() string {
 // 便携版若被放进 Program Files 等只读位置,Edge 无法建 profile,
 // 会以“chrome failed to start”退出;此时自动改用 %LOCALAPPDATA% 下的目录。
 func ensureProfileDir() error {
+	// Edge/Chrome 的 --user-data-dir 只认绝对路径(相对路径会被判成无法读写)
+	if abs, err := filepath.Abs(profileDir); err == nil {
+		profileDir = abs
+	}
 	if err := os.MkdirAll(profileDir, 0o755); err == nil {
 		probe := filepath.Join(profileDir, ".write-test")
 		if os.WriteFile(probe, []byte("ok"), 0o644) == nil {

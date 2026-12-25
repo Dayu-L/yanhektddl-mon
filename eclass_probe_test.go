@@ -18,6 +18,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -36,6 +37,7 @@ func TestEclassProbeLogin(t *testing.T) {
 	if probeSkip(t) {
 		return
 	}
+	isolateRuntimeAt(t, filepath.Join("build", "tmp", "cdc-probe"))
 	s, err := openBrowser(true)
 	if err != nil {
 		t.Fatalf("open: %v", err)
@@ -67,6 +69,7 @@ func TestEclassProbePlans(t *testing.T) {
 	if probeSkip(t) {
 		return
 	}
+	isolateRuntimeAt(t, filepath.Join("build", "tmp", "cdc-probe"))
 	s, err := openBrowser(false)
 	if err != nil {
 		t.Fatalf("open: %v", err)

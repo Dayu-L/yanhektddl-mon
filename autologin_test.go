@@ -259,6 +259,7 @@ func TestAutoLoginProbeLive(t *testing.T) {
 		t.Skip("另一个流程正占用浏览器 profile")
 	}
 	defer profileMu.Unlock()
+	isolateRuntime(t)
 
 	s, err := openBrowser(false)
 	if err != nil {
@@ -300,6 +301,7 @@ func TestAutoLoginFillLive(t *testing.T) {
 		t.Skip("另一个流程正占用浏览器 profile")
 	}
 	defer profileMu.Unlock()
+	isolateRuntime(t)
 
 	s, err := openBrowser(false)
 	if err != nil {

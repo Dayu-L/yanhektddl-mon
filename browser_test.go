@@ -9,6 +9,10 @@ import (
 // 冒烟测试:真实启动 headless Edge → 导航 → 执行 JS → 干净退出。
 // 不访问校园平台,无需登录。go test -run TestBrowserSmoke
 func TestBrowserSmoke(t *testing.T) {
+	if testing.Short() {
+		t.Skip("真实起停浏览器,-short 跳过")
+	}
+	isolateRuntime(t)
 	s, err := openBrowser(false)
 	if err != nil {
 		t.Fatalf("启动浏览器失败:%v", err)
@@ -30,6 +34,10 @@ func TestBrowserSmoke(t *testing.T) {
 // 复刻登录向导的两段式序列:headless 试探(未登录)-> 关闭 -> 立刻重开可见窗口。
 // 这是 chromedp "chrome failed to start"(profile 锁未释放)最可能的发生点。
 func TestReopenSequence(t *testing.T) {
+	if testing.Short() {
+		t.Skip("真实起停浏览器,-short 跳过")
+	}
+	isolateRuntime(t)
 	s, err := openBrowser(false)
 	if err != nil {
 		t.Fatalf("headless 启动失败:%v", err)
@@ -57,6 +65,10 @@ func TestReopenSequence(t *testing.T) {
 
 // 验证 WebSocket 回退传输可用(旧版 Edge/Chrome、受限环境用这条路径)。
 func TestBrowserWebSocketTransport(t *testing.T) {
+	if testing.Short() {
+		t.Skip("真实起停浏览器,-short 跳过")
+	}
+	isolateRuntime(t)
 	preferWebSocket.Store(true)
 	defer preferWebSocket.Store(false)
 

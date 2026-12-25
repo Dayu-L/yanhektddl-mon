@@ -10,6 +10,7 @@ import (
 // 忽略标记往返:标记 -> 落盘可见 -> 取消 -> 消失;空 key 拒绝。
 // 测试隔离:先备份仓库目录可能存在的 ignored.json,结束恢复。
 func TestIgnoreRoundTrip(t *testing.T) {
+	isolateFreshRuntime(t)
 	path := filepath.Join(base, "ignored.json")
 	backup, err := os.ReadFile(path)
 	had := err == nil
@@ -41,6 +42,7 @@ func TestIgnoreRoundTrip(t *testing.T) {
 // 速查页数据契约(原 /api/data 的直连版):分组齐、行带忽略 key、
 // 过期超 48 小时的行带 auto 标记、不再有 closes。
 func TestLoadDashVMContract(t *testing.T) {
+	isolateFreshRuntime(t)
 	// 快照文件与真实数据隔离:先备份,结束后恢复(不能直接删,否则会
 	// 破坏用户目录里真实的抓取结果)
 	dataPath := filepath.Join(base, "ddl_data.json")

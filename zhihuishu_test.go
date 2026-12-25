@@ -263,6 +263,7 @@ func TestZhsProbeUnauthenticated(t *testing.T) {
 	if testing.Short() {
 		t.Skip("联网冒烟测试,-short 跳过")
 	}
+	isolateRuntime(t)
 	s, err := openBrowser(false)
 	if err != nil {
 		t.Fatalf("启动浏览器失败:%v", err)

@@ -6,45 +6,22 @@ ddl_data.json
 settings.json
 ignored.json
 login_status.json
+autologin_state.json
 ddl_report.md
 ddl_report.csv
-
-# 前端视觉验收临时目录(tasteskill 产出,不入库)
-.taste-skill/
+server.log
 
 # ---------------------------------------------------------------
-# 发布用离线安装包(约 33 MB,随 Release 压缩包分发,不入库)
-# ---------------------------------------------------------------
-python-*-amd64.exe
-
-# ---------------------------------------------------------------
-# Python
+# Python 遗留代码的缓存(legacy_python/ 仍保留,仅忽略解释器产物)
 # ---------------------------------------------------------------
 __pycache__/
 *.py[cod]
 *.pyo
-.venv/
-venv/
-env/
-*.egg-info/
-.pytest_cache/
-.mypy_cache/
-.ruff_cache/
-
-# ---------------------------------------------------------------
-# 编辑器 / 系统 / 日志
-# ---------------------------------------------------------------
-.vscode/
-.idea/
-*.log
-Thumbs.db
-desktop.ini
-.DS_Store
 
 # ---------------------------------------------------------------
 # 构建与打包产物
 # ---------------------------------------------------------------
-# Go 构建产物(Release 发布,不入库):根目录所有 exe/测试文件
+# Go 构建产物(Release 发布,不入库):根目录 exe 与测试二进制
 /*.exe
 *.test
 # 由 installer/build-installer.ps1 从 assets/app.ico 自动生成
@@ -52,6 +29,3 @@ rsrc.syso
 build/
 dist/
 *.zip
-
-# 构建中间产物(rsrc 图标资源,由 build-installer.ps1 生成)
-rsrc.syso

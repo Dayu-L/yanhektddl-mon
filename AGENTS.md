@@ -40,27 +40,36 @@ yanhektddl-mon/
 └─ build/ dist/          # 构建产物,已 gitignore,不入库
 ```
 
-调试方法(按需选用):
+调试方法(按需选用)。**临时测试目录约定**:任何会运行 exe 的联调/验收
+(`--fetch`、`--from-json`、`--settings`、桌面模式等)一律在 `build/tmp/` 下进行
+(`build/` 已整目录忽略)。运行会在 exe 同目录生成 `browser_profile/`、`settings.json`、
+`ddl_data.json`、`server.log` 等个人数据/临时文件,不要把它们留在仓库根目录。
+
+- Go 测试默认把运行目录放在 `build/tmp/test-runtime/sandbox`(`testutil_test.go`):
+  `browser_profile/`、会话 cookie、设置等跨轮保留,不必每次重登。
+- 需要干净初始状态的用例用 `isolateFreshRuntime(t)`,在 `build/tmp/` 下建一次性目录。
+- 手工联调(`--fetch --visible` 等)用 `build/tmp/`,数据同样会保留下来。
 
 ```powershell
-go build -trimpath -ldflags "-s -w -X main.version=0.3.1" -o yanhektddl.exe .
+mkdir build/tmp -Force
+go build -trimpath -ldflags "-s -w -X main.version=0.3.1" -o build/tmp/yanhektddl.exe .
 go vet ./...                                   # 静态检查,提交前必过
 go test -run "TestBrowserSmoke|TestReopenSequence" -v .   # 真实起停 headless Edge,无需登录
 go test -short .                              # 单元测试(跳过联网冒烟)
 go test -run "TestAesSecretVectors|TestZhs" -v .   # 智慧树签名/映射/未登录判定
 
-go build -trimpath -ldflags "-s -w -X main.version=<版本>" -o build/yanhektddl.exe .   # 调试时别污染仓库根目录的 exe
-./build/yanhektddl.exe --fetch        # 全链路验收(注意 build/ 下是另一份 browser_profile)
+go build -trimpath -ldflags "-s -w -X main.version=<版本>" -o build/tmp/yanhektddl.exe .   # 统一放 build/tmp,别污染仓库根目录
+./build/tmp/yanhektddl.exe --fetch        # 全链路验收(运行数据落在 build/tmp)
 
-./yanhektddl.exe --fetch --visible    # 可见浏览器窗口,排查登录/抓取问题
-./yanhektddl.exe --from-json           # 不联网,用 ddl_data.json 离线复算报告
-./yanhektddl.exe                       # 桌面模式;异常看同目录 server.log
-./build/yanhektddl.exe --settings      # 桌面模式,直接开(原生)设置窗口
+./build/tmp/yanhektddl.exe --fetch --visible    # 可见浏览器窗口,排查登录/抓取问题
+./build/tmp/yanhektddl.exe --from-json          # 不联网,用 build/tmp/ddl_data.json 离线复算报告
+./build/tmp/yanhektddl.exe                      # 桌面模式;异常看 build/tmp/server.log
+./build/tmp/yanhektddl.exe --settings           # 桌面模式,直接开(原生)设置窗口
 go test -short -run "TestSettingsNative|TestLoginNative|TestDash|TestHTMLToMarkdown|TestRoleOfURL|TestNavDecision" -v .   # 无窗口 UI/窗口逻辑测试
 go test -run TestDashNativeGolden .                     # 速查页像素回归(基准 testdata/dashboard.png)
 MYGO_UPDATE_GOLDEN=1 go test -run TestDashNativeGolden .   # 改样式/换字体后重生成基准(失败会留 .got.png)
-Get-Content server.log -Tail 20         # 服务是否存活/窗口与托盘日志
-.\yanhektddl.exe --quit                # 通知运行中的实例退出(走 mygo 单实例通道,无端口)
+Get-Content build/tmp/server.log -Tail 20   # 服务是否存活/窗口与托盘日志
+.\build\tmp\yanhektddl.exe --quit          # 通知运行中的实例退出(走 mygo 单实例通道,无端口)
 ./installer/build-installer.ps1        # 产出 dist/yanhektddl-setup-<版本>.exe
 ```
 

@@ -8,6 +8,10 @@ import "testing"
 // (会话与 CAS 均失效属预期,交给登录向导处理);两种环境都能验证
 // ping 本身不 panic、浏览器干净退出。go test -run TestPingEclass
 func TestPingEclass(t *testing.T) {
+	if testing.Short() {
+		t.Skip("真实起停浏览器,-short 跳过")
+	}
+	isolateRuntime(t)
 	ok, needLogin := pingEclass()
 	switch {
 	case ok:
