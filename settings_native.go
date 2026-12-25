@@ -100,7 +100,7 @@ func realSaveSettingsForm(form settingsForm) (SettingsView, error) {
 }
 
 func realTestAutoLogin(form settingsForm) (string, bool) {
-	// 「立即测试」读的是已保存的设置:先把表单存一遍;开关没开时顺手打开(点它的
+	// 「保存并测试」会先保存当前表单(含学号密码);开关没开时顺手打开(点它的
 	// 意图就是"测一下能不能自动登录",不让按钮变成哑的)
 	form.AutoLogin = true
 	if _, err := realSaveSettingsForm(form); err != nil {
@@ -256,19 +256,6 @@ var (
 		s.BorderWidth(1), s.BorderColor(s.Palette.Border))
 )
 
-func savedMessage(v SettingsView) string {
-	msg := "✓ 设置已保存"
-	if v.AutoCheck {
-		msg += ",每天 " + v.CheckTime + " 自动检测"
-	} else {
-		msg += ",自动检测已关闭"
-	}
-	if v.AutoLogin {
-		msg += ",自动登录已开启"
-	}
-	return msg
-}
-
 // settingsNativeView 是设置窗口的内容:运行一次建元素,之后只按信号更新。
 func settingsNativeView(be *settingsBackend) {
 	ctx := ui.Current()
@@ -279,10 +266,10 @@ func settingsNativeView(be *settingsBackend) {
 	closeBehavior := ui.NewSignal(normalizeCloseBehavior(sv.CloseBehavior))
 	autoLogin := ui.NewSignal(sv.AutoLogin)
 	sid := ui.NewSignal(sv.SchoolSid)
+	savedSid := ui.NewSignal(sv.SchoolSid) // 已落盘的学号:自动保存时不能把输入框里未保存的凭据带进去
 	pwd := ui.NewSignal("")
 	hasPwd := ui.NewSignal(sv.HasPassword)
 	saveMsg := ui.NewSignal("")
-	saveBusy := ui.NewSignal(false)
 	testMsg := ui.NewSignal("")
 	testBusy := ui.NewSignal(false)
 	// loginVM 含切片,不能直接当 comparable signal;用 NewSignalFunc + nil equal
@@ -353,34 +340,63 @@ func settingsNativeView(be *settingsBackend) {
 		startPoll()
 	}
 
-	doSave := func() {
-		if saveBusy.Get() {
+	// 除学号/密码外的设置改动即自动保存;并发改动串行落盘,有排队就再存一次最新值。
+	autoSaveRunning := false
+	autoSavePending := false
+	var autoSave func()
+	autoSave = func() {
+		if autoSaveRunning {
+			autoSavePending = true
 			return
 		}
-		saveBusy.Set(true)
-		saveMsg.Set("正在保存…")
-		f := form()
+		autoSaveRunning = true
+		autoSavePending = false
+		f := settingsForm{
+			AutoCheck:     autoCheck.Get(),
+			CheckTime:     checkTimeString(checkTime.Get()),
+			CloseBehavior: closeBehavior.Get(),
+			AutoLogin:     autoLogin.Get(),
+			SchoolSid:     savedSid.Get(),
+			Password:      "",
+		}
 		go func() {
 			view, err := be.Save(f)
 			ctx.Post(func() {
-				saveBusy.Set(false)
+				autoSaveRunning = false
 				if err != nil {
 					saveMsg.Set("✗ " + err.Error())
-					return
+				} else {
+					saveMsg.Set("✓ 已保存")
+					savedSid.Set(view.SchoolSid)
+					hasPwd.Set(view.HasPassword)
 				}
-				pwd.Set("")
-				hasPwd.Set(view.HasPassword)
-				saveMsg.Set(savedMessage(view))
+				if autoSavePending {
+					autoSave()
+				}
 			})
 		}()
 	}
+	autoSaveReady := false
+	ui.Watch(func() string {
+		return fmt.Sprintf("%v|%s|%s|%v", autoCheck.Get(), checkTimeString(checkTime.Get()),
+			closeBehavior.Get(), autoLogin.Get())
+	}, func(cur, prev string) {
+		if !autoSaveReady {
+			autoSaveReady = true
+			return
+		}
+		if testBusy.Get() {
+			return
+		}
+		autoSave()
+	})
 
 	doTestAutoLogin := func() {
 		if testBusy.Get() {
 			return
 		}
-		autoLogin.Set(true) // 点「立即测试」的意图就是测一下:开关没开就顺手打开
 		testBusy.Set(true)
+		autoLogin.Set(true) // 点「保存并测试」的意图就是测一下:开关没开就顺手打开
 		testMsg.Set("正在保存设置并试登一次,最长约 30 秒…")
 		f := form()
 		go func() {
@@ -389,8 +405,11 @@ func settingsNativeView(be *settingsBackend) {
 				testBusy.Set(false)
 				testMsg.Set(msg)
 				if saved {
+					view := be.Load()
 					pwd.Set("")
-					hasPwd.Set(be.Load().HasPassword)
+					hasPwd.Set(view.HasPassword)
+					savedSid.Set(view.SchoolSid)
+					saveMsg.Set("✓ 已保存")
 				}
 			})
 		}()
@@ -411,6 +430,9 @@ func settingsNativeView(be *settingsBackend) {
 		// 顶栏(固定)
 		ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(10))).Children(func() {
 			ui.Text("设置").Style(s.Of(s.FontSize(24), s.FontWeight(s.Bold), s.Grow(1)))
+			ui.Show(func() bool { return saveMsg.Get() != "" }, func() {
+				ui.Text(func() string { return saveMsg.Get() }).Style(stNativeHint)
+			})
 		})
 		// 中段可滚动:窗口矮的时候卡片可以滚
 		ui.ScrollView().Style(s.Of(s.Grow(1), s.Gap(12))).Children(func() {
@@ -580,7 +602,7 @@ func settingsNativeView(be *settingsBackend) {
 							if testBusy.Get() {
 								return "测试中…"
 							}
-							return "立即测试"
+							return "保存并测试"
 						}).Disabled(testBusy).Key("test-autologin").OnClick(doTestAutoLogin)
 						ui.Show(testBusy, func() { ui.Spinner() })
 						ui.Text(func() string { return testMsg.Get() }).Style(stNativeHint).Style(s.Grow(1))
@@ -596,19 +618,6 @@ func settingsNativeView(be *settingsBackend) {
 					ui.Radio(closeBehavior, closeBehaviorExit, "退出程序").Key("radio-exit")
 				}).Style(s.Of(s.Direction(s.Horizontal), s.Gap(20))).Label("关闭窗口行为")
 			})
-
-			ui.Text("延河课堂 DDL v" + version).Style(stNativeMuted)
-		})
-		// 底栏(固定):保存按钮永远可见,不用滚到底
-		ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(12))).Children(func() {
-			ui.PrimaryButton(func() string {
-				if saveBusy.Get() {
-					return "正在保存…"
-				}
-				return "保存设置"
-			}).Disabled(saveBusy).Key("save").OnClick(doSave)
-			ui.Show(saveBusy, func() { ui.Spinner() })
-			ui.Text(func() string { return saveMsg.Get() }).Style(stNativeHint).Style(s.Grow(1))
 		})
 	})
 }

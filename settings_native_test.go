@@ -54,6 +54,14 @@ func (f *fakeSettingsBackend) backend() *settingsBackend {
 			f.mu.Lock()
 			defer f.mu.Unlock()
 			f.testForms = append(f.testForms, form)
+			f.view.AutoCheck = form.AutoCheck
+			f.view.CheckTime = form.CheckTime
+			f.view.CloseBehavior = form.CloseBehavior
+			f.view.AutoLogin = form.AutoLogin
+			f.view.SchoolSid = form.SchoolSid
+			if form.Password != "" {
+				f.view.HasPassword = true
+			}
 			return f.testMsg, true
 		},
 		LoginState: func() loginVM {
@@ -135,9 +143,8 @@ func TestSettingsNativeViewRenders(t *testing.T) {
 		"智慧树", "可选", "未登录", "会话已失效",
 		"上次检查完成",
 		"自动检测", "检测时间",
-		"自动登录(推荐)", "学号", "统一身份认证密码", "立即测试",
+		"自动登录(推荐)", "学号", "统一身份认证密码", "保存并测试",
 		"关闭窗口时", "最小化到托盘", "退出程序",
-		"保存设置", "延河课堂 DDL v" + version,
 		// beta.15 起 tt.Texts() 也列出输入框内容:学号应预填
 		"1120231337",
 	} {
@@ -145,35 +152,22 @@ func TestSettingsNativeViewRenders(t *testing.T) {
 			t.Errorf("缺少文本 %q;页面上的文本:%v", want, tt.Texts())
 		}
 	}
+	for _, gone := range []string{"保存设置", "立即测试", "延河课堂 DDL v"} {
+		if tt.HasText(gone) {
+			t.Errorf("页面不应再出现 %q;页面上的文本:%v", gone, tt.Texts())
+		}
+	}
 	if u := tt.Untracked(); len(u) > 0 {
 		t.Errorf("存在未跟踪的响应式读取:%v", u)
 	}
 }
 
-func TestSettingsNativeViewSave(t *testing.T) {
+func TestSettingsNativeViewAutoSave(t *testing.T) {
 	f := sampleFake()
 	tt := newSettingsTester(t, f)
 
-	// 关掉自动检测、把关闭行为改成退出程序、填一个密码,再保存
+	// 关掉自动检测:立即自动保存,且不带上任何学号/密码改动
 	if err := tt.Click("自动检测开关"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("退出程序"); err != nil {
-		t.Fatal(err)
-	}
-	if err := tt.Click("统一身份认证密码"); err != nil {
-		t.Fatal(err)
-	}
-	tt.Type("s3cret")
-	tt.Frame()
-	joined := strings.Join(tt.Texts(), " ")
-	if strings.Contains(joined, "s3cret") {
-		t.Error("密码不应以明文出现在界面文本里")
-	}
-	if !tt.HasText("••••••") {
-		t.Errorf("密码框应显示掩码;texts=%s", joined)
-	}
-	if err := tt.Click("保存设置"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, tt, func() bool {
@@ -185,23 +179,72 @@ func TestSettingsNativeViewSave(t *testing.T) {
 	got := f.saved[0]
 	f.mu.Unlock()
 	if got.AutoCheck {
-		t.Errorf("自动检测应为 false")
+		t.Error("自动检测应为 false")
 	}
+	if got.CloseBehavior != closeBehaviorTray || got.CheckTime != "09:00" {
+		t.Errorf("其它设置应保持原值,得到 %+v", got)
+	}
+	if got.SchoolSid != "1120231337" || got.Password != "" {
+		t.Errorf("自动保存不应改动账号密码,得到 sid=%q pwd=%q", got.SchoolSid, got.Password)
+	}
+	waitFor(t, tt, func() bool { return tt.HasText("✓ 已保存") })
+
+	// 改关闭行为:再次自动保存
+	if err := tt.Click("退出程序"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, tt, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.saved) == 2
+	})
+	f.mu.Lock()
+	got = f.saved[1]
+	f.mu.Unlock()
 	if got.CloseBehavior != closeBehaviorExit {
-		t.Errorf("关闭行为应为 exit,得到 %q", got.CloseBehavior)
+		t.Errorf("关闭行为应自动保存为 exit,得到 %q", got.CloseBehavior)
 	}
-	if got.CheckTime != "09:00" {
-		t.Errorf("检测时间应为 09:00,得到 %q", got.CheckTime)
+
+	// 只改学号/密码输入框不会自动保存(必须点「保存并测试」)
+	if err := tt.Click("统一身份认证密码"); err != nil {
+		t.Fatal(err)
 	}
-	if got.SchoolSid != "1120231337" {
-		t.Errorf("学号应原样带上,得到 %q", got.SchoolSid)
+	tt.Type("s3cret")
+	tt.Frame()
+	tt.Frame()
+	joined := strings.Join(tt.Texts(), " ")
+	if strings.Contains(joined, "s3cret") {
+		t.Error("密码不应以明文出现在界面文本里")
 	}
-	if got.Password != "s3cret" {
-		t.Errorf("密码应随表单提交,得到 %q", got.Password)
+	if !tt.HasText("••••••") {
+		t.Errorf("密码框应显示掩码;texts=%s", joined)
 	}
-	if !tt.HasText("✓ 设置已保存,自动检测已关闭,自动登录已开启") {
-		t.Errorf("保存提示不对:%v", tt.Texts())
+	f.mu.Lock()
+	saveCalls := len(f.saved)
+	f.mu.Unlock()
+	if saveCalls != 2 {
+		t.Errorf("改账号密码不应触发自动保存,Save 调用次数=%d", saveCalls)
 	}
+
+	// 点「保存并测试」:保存表单(含刚填的密码)并试登
+	if err := tt.Click("保存并测试"); err != nil {
+		t.Fatal(err)
+	}
+	waitFor(t, tt, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.testForms) == 1
+	})
+	f.mu.Lock()
+	got = f.testForms[0]
+	f.mu.Unlock()
+	if got.AutoCheck || got.CloseBehavior != closeBehaviorExit || got.CheckTime != "09:00" {
+		t.Errorf("保存并测试应带上当前设置,得到 %+v", got)
+	}
+	if got.SchoolSid != "1120231337" || got.Password != "s3cret" {
+		t.Errorf("保存并测试应带上账号密码,得到 sid=%q pwd=%q", got.SchoolSid, got.Password)
+	}
+	waitFor(t, tt, func() bool { return tt.HasText("✓ 自动登录成功") })
 	// 保存成功后密码框应被清空(beta.15 的 Texts 能看出掩码消失)
 	waitFor(t, tt, func() bool { return !tt.HasText("••••••") })
 	if strings.Contains(strings.Join(tt.Texts(), " "), "s3cret") {
@@ -209,12 +252,12 @@ func TestSettingsNativeViewSave(t *testing.T) {
 	}
 }
 
-func TestSettingsNativeViewSaveError(t *testing.T) {
+func TestSettingsNativeViewAutoSaveError(t *testing.T) {
 	f := sampleFake()
 	f.saveErr = errTestSettings("检测时间格式无效,应为 HH:MM")
 	tt := newSettingsTester(t, f)
 
-	if err := tt.Click("保存设置"); err != nil {
+	if err := tt.Click("自动检测开关"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, tt, func() bool { return tt.HasText("✗ 检测时间格式无效") })
@@ -224,19 +267,29 @@ type errTestSettings string
 
 func (e errTestSettings) Error() string { return string(e) }
 
-// 「立即测试」:开关没开也顺手打开(与网页版一致),并带上刚填的表单。
+// 「保存并测试」:开关没开也顺手打开,并带上刚填的表单;开关本身也自动保存。
 func TestSettingsNativeViewTestAutoLogin(t *testing.T) {
 	f := sampleFake()
 	f.view.AutoLogin = false
 	tt := newSettingsTester(t, f)
 
-	if err := tt.Click("自动登录开关"); err != nil { // 先开再关,确认开关可点
+	if err := tt.Click("自动登录开关"); err != nil { // 先开再关,确认开关可点且会自动保存
 		t.Fatal(err)
 	}
+	waitFor(t, tt, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.saved) == 1 && f.saved[0].AutoLogin
+	})
 	if err := tt.Click("自动登录开关"); err != nil {
 		t.Fatal(err)
 	}
-	if err := tt.Click("立即测试"); err != nil {
+	waitFor(t, tt, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.saved) == 2 && !f.saved[1].AutoLogin
+	})
+	if err := tt.Click("保存并测试"); err != nil {
 		t.Fatal(err)
 	}
 	waitFor(t, tt, func() bool {
@@ -248,7 +301,7 @@ func TestSettingsNativeViewTestAutoLogin(t *testing.T) {
 	got := f.testForms[0]
 	f.mu.Unlock()
 	if !got.AutoLogin {
-		t.Error("点「立即测试」应顺手把自动登录开关带上")
+		t.Error("点「保存并测试」应顺手把自动登录开关带上")
 	}
 	waitFor(t, tt, func() bool { return tt.HasText("✓ 自动登录成功") })
 }
