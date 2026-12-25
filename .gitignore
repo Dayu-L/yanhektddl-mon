@@ -5,6 +5,7 @@ browser_profile/
 ddl_data.json
 settings.json
 ignored.json
+custom_todos.json
 login_status.json
 autologin_state.json
 ddl_report.md

@@ -36,6 +36,9 @@ func startTray() {
 			{Label: "打开窗口", Click: func(*mygo.MenuItem, *mygo.Window) {
 				openWindow()
 			}},
+			{Label: "自定义待办…", Click: func(*mygo.MenuItem, *mygo.Window) {
+				openCustomTodoWindow()
+			}},
 			{Label: "设置…", Click: func(*mygo.MenuItem, *mygo.Window) {
 				openSettingsWindow()
 			}},
@@ -55,5 +58,5 @@ func startTray() {
 	}
 	appTray = tray
 	tray.OnClick(func() { openWindow() })
-	logger.Printf(">> 托盘已就绪(左键打开窗口,右键菜单:打开窗口 / 设置 / 退出)")
+	logger.Printf(">> 托盘已就绪(左键打开窗口,右键菜单:打开窗口 / 自定义待办 / 设置 / 退出)")
 }

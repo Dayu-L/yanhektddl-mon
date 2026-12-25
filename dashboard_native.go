@@ -37,9 +37,11 @@ type dashRow struct {
 	URL      string
 	DescMD   string // 作业要求原文 → Markdown(空 = 没有说明)
 	Key      string
+	ID       string
 	Done     bool
 	NoNeed   bool
 	Auto     bool
+	Custom   bool
 }
 
 func (r dashRow) endTime() time.Time {
@@ -68,7 +70,7 @@ const (
 var dashRowGroups = []string{secMissed, secUrgent, secWeek, secLater, secUnknown, secDone, secIgnored}
 
 // dashKindOrder 类型胶囊的固定顺序,未知类型排后面。
-var dashKindOrder = []string{"作业", "考试/测验", "话题讨论", "问卷"}
+var dashKindOrder = []string{"作业", "考试/测验", "话题讨论", "问卷", "待办"}
 
 type dashVM struct {
 	OK        bool // 快照加载成功(否则页面显示"无法加载数据")
@@ -225,16 +227,18 @@ func dashFmtLive(ms time.Duration) string {
 // ---------------- 后端 ----------------
 
 type dashBackend struct {
-	Load          func() dashVM
-	RefreshStart  func() error // 立即返回(true=已开始/已在跑)
-	RefreshStatus func() bool  // 刷新是否仍在跑
-	LoginRequired func() bool
-	ZhsLoginIssue func() string // 非空=智慧树登录失效,速查页显示通知栏
-	LoginZhs      func() error  // 快捷入口:直接启动智慧树单源登录
-	Ignore        func(key string, ignored bool) error
-	OpenURL       func(url string)
-	OpenSettings  func()
-	OpenLogin     func(fromBanner bool)
+	Load              func() dashVM
+	RefreshStart      func() error // 立即返回(true=已开始/已在跑)
+	RefreshStatus     func() bool  // 刷新是否仍在跑
+	LoginRequired     func() bool
+	ZhsLoginIssue     func() string // 非空=智慧树登录失效,速查页显示通知栏
+	LoginZhs          func() error  // 快捷入口:直接启动智慧树单源登录
+	Ignore            func(key string, ignored bool) error
+	SetCustomTodoDone func(id string, done bool) error
+	OpenURL           func(url string)
+	OpenSettings      func()
+	OpenLogin         func(fromBanner bool)
+	OpenCustomTodo    func(id string) // id="" 新建;否则编辑该条
 }
 
 // nativeDashReload 原生速查窗口的"重新读快照"入口:登录成功/刷新落盘新快照后
@@ -264,23 +268,33 @@ func reloadDashboard() {
 func toDashRows(rs []*Row) []dashRow {
 	out := make([]dashRow, 0, len(rs))
 	for _, r := range rs {
+		descMD := htmlToMarkdown(r.Full)
+		if r.Custom {
+			// 自定义待办的备注是纯文本,不按 HTML 解析(避免被当标签删掉)
+			descMD = r.Full
+		}
 		out = append(out, dashRow{
 			Course: r.Course, Kind: r.Kind, Platform: r.Platform, Title: r.Title,
 			End: r.End.Format(time.RFC3339), Status: r.Status, URL: r.URL,
-			Key: ignoreKey(r.Zy, r.ID), Done: r.Done, NoNeed: r.NoNeed, Auto: r.AutoIgnored,
-			DescMD: htmlToMarkdown(r.Full),
+			Key: ignoreKey(r.Zy, r.ID), ID: r.ID, Done: r.Done, NoNeed: r.NoNeed,
+			Auto: r.AutoIgnored, Custom: r.Custom, DescMD: descMD,
 		})
 	}
 	return out
 }
 
-// loadDashVM 直接从快照算速查页数据(与旧 /api/data 同一套分组:buildReport)。
+// loadDashVM 直接从快照 + 自定义待办算速查页数据(与旧 /api/data 同一套分组:buildReport)。
 func loadDashVM() dashVM {
 	snap, err := loadSnapshot()
+	custom := loadCustomTodos()
 	if err != nil {
-		return dashVM{}
+		if len(custom) == 0 {
+			return dashVM{}
+		}
+		// 只有自定义待办、还没抓过课程:也要能看速查页
+		snap = &Snapshot{}
 	}
-	rep := buildSnapshotReport(snap, refreshDays)
+	rep := buildSnapshotReportWith(snap, custom, refreshDays, loadIgnored())
 	return dashVM{
 		OK:        true,
 		FetchedAt: snap.FetchedAt,
@@ -318,6 +332,10 @@ func realDashBackend() *dashBackend {
 			return nil
 		},
 		Ignore: func(key string, ignored bool) error { return setIgnored(key, ignored) },
+		SetCustomTodoDone: func(id string, done bool) error {
+			_, err := setCustomTodoDone(id, done)
+			return err
+		},
 		OpenURL: func(u string) {
 			if strings.TrimSpace(u) == "" {
 				return
@@ -327,6 +345,13 @@ func realDashBackend() *dashBackend {
 		},
 		OpenSettings: openSettingsWindow,
 		OpenLogin:    func(fromBanner bool) { openLoginWindow(fromBanner) },
+		OpenCustomTodo: func(id string) {
+			if id == "" {
+				openCustomTodoWindowNew()
+				return
+			}
+			openCustomTodoWindowEdit(id)
+		},
 	}
 }
 
@@ -341,10 +366,13 @@ var (
 	dashSectionTitle = s.Of(s.FontSize(15), s.FontWeight(s.Semibold))
 )
 
-// platformColors 平台标签配色:乐学蓝 / 智慧树绿。
+// platformColors 平台标签配色:乐学蓝 / 智慧树绿 / 自定义紫。
 func platformColors(platform string) (bg, fg string) {
-	if platform == "智慧树" {
+	switch platform {
+	case platformZhs:
 		return "#eaf6ee", "#2f7a4d"
+	case platformCustom:
+		return "#f3eefe", "#6b46c1"
 	}
 	return "#eef3fb", "#3a5f9e"
 }
@@ -511,6 +539,19 @@ func dashboardNativeView(be *dashBackend) {
 		}()
 	}
 
+	doCustomDone := func(id string, done bool) {
+		go func() {
+			err := be.SetCustomTodoDone(id, done)
+			ctx.Post(func() {
+				if err != nil {
+					finding.Set("待办状态保存失败,请稍后重试。")
+					return
+				}
+				applyData(be.Load())
+			})
+		}()
+	}
+
 	togglePlat := func(p string) {
 		if plat.Get() == p {
 			plat.Set("all")
@@ -566,12 +607,25 @@ func dashboardNativeView(be *dashBackend) {
 			s.BorderWidth(0, 0, 1, 0), s.BorderColor(s.Hex("#f0f0f0")))).Children(func() {
 			ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(10))).Children(func() {
 				ui.Column().Style(s.Of(s.Grow(1), s.MinWidth(0), s.Gap(2))).Children(func() {
-					ui.Link(r.Title, r.URL).Key("title-" + r.Key).Style(titleStyle)
+					switch {
+					case r.URL != "":
+						ui.Link(r.Title, r.URL).Key("title-" + r.Key).Style(titleStyle)
+					case r.Custom && be.OpenCustomTodo != nil:
+						ui.Link(r.Title, "").Key("title-" + r.Key).OnClick(func() {
+							be.OpenCustomTodo(r.ID)
+						}).Style(titleStyle)
+					default:
+						ui.Text(r.Title).Key("title-" + r.Key).Style(titleStyle)
+					}
 					ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6))).Children(func() {
 						if r.Platform != "" {
 							ui.Text(r.Platform).Style(dashPlatformTag(r.Platform))
 						}
 						sub := r.Course + " · " + r.Kind
+						if r.Custom {
+							// 来源标签已经写了「自定义」,副标题只留类型,避免重复
+							sub = r.Kind
+						}
 						if r.NoNeed {
 							sub += " · 无需提交"
 						}
@@ -594,7 +648,12 @@ func dashboardNativeView(be *dashBackend) {
 								func() { doIgnore(r.Key, false) })
 						}
 					case "done":
-						// 与网页版一致:已完成行不给操作按钮(标题本身可点)
+						// 自定义待办完成后给恢复按钮(与已忽略行的「取消忽略」同一图标风格)
+						if r.Custom && be.SetCustomTodoDone != nil {
+							iconBtn("undone-"+r.Key, "恢复未完成", 14,
+								func() *ui.SVG { return iconUndo },
+								func() { doCustomDone(r.ID, false) })
+						}
 					default:
 						if r.DescMD != "" {
 							iconBtn("detail-"+r.Key, "任务说明", 15,
@@ -606,12 +665,28 @@ func dashboardNativeView(be *dashBackend) {
 								},
 								func() { setOpen(r.Key) })
 						}
-						iconBtn("open-"+r.Key, "在新标签页打开任务", 14,
-							func() *ui.SVG { return iconExt },
-							func() { be.OpenURL(r.URL) })
-						iconBtn("ignore-"+r.Key, "忽略此任务", 14,
-							func() *ui.SVG { return iconEyeOff },
-							func() { doIgnore(r.Key, true) })
+						if r.Custom {
+							// 自定义待办:展开 → 编辑 → 完成(不再显示忽略按钮)
+							if be.OpenCustomTodo != nil {
+								iconBtn("edit-"+r.Key, "编辑待办", 14,
+									func() *ui.SVG { return iconEdit },
+									func() { be.OpenCustomTodo(r.ID) })
+							}
+							if be.SetCustomTodoDone != nil {
+								iconBtn("done-"+r.Key, "完成", 14,
+									func() *ui.SVG { return iconCheck },
+									func() { doCustomDone(r.ID, true) })
+							}
+						} else {
+							if r.URL != "" {
+								iconBtn("open-"+r.Key, "在新标签页打开任务", 14,
+									func() *ui.SVG { return iconExt },
+									func() { be.OpenURL(r.URL) })
+							}
+							iconBtn("ignore-"+r.Key, "忽略此任务", 14,
+								func() *ui.SVG { return iconEyeOff },
+								func() { doIgnore(r.Key, true) })
+						}
 					}
 				})
 			})
@@ -717,6 +792,14 @@ func dashboardNativeView(be *dashBackend) {
 				}
 				return "数据截至 " + ts
 			}).Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted)))
+			ui.Button("").Label("新建待办").Key("new-todo").Children(func() {
+				ui.Icon(iconPlus).Style(s.Of(s.Width(14), s.Height(14)))
+				ui.Text("新建待办").Style(s.NoWrap(true))
+			}).OnClick(func() {
+				if be.OpenCustomTodo != nil {
+					go be.OpenCustomTodo("")
+				}
+			})
 			ui.Button("").Label("设置").Key("settings").Children(func() {
 				ui.Icon(iconGear).Style(s.Of(s.Width(14), s.Height(14)))
 				ui.Text("设置").Style(s.NoWrap(true))
@@ -883,9 +966,17 @@ func dashboardNativeView(be *dashBackend) {
 													hr, _ := heroOf(filtered())
 													return hr.Title
 												}, "").Key("hero-title").OnClick(func() {
-													if hr, ok := heroOf(filtered()); ok {
-														be.OpenURL(hr.URL)
+													hr, ok := heroOf(filtered())
+													if !ok {
+														return
 													}
+													if hr.Custom && hr.URL == "" {
+														if be.OpenCustomTodo != nil {
+															be.OpenCustomTodo(hr.ID)
+														}
+														return
+													}
+													be.OpenURL(hr.URL)
 												}).Style(s.Of(s.FontSize(18), s.FontWeight(s.Bold), s.SingleLine(true),
 													s.TextColor(s.Palette.Text), s.Hover(s.TextColor(s.Palette.Text))))
 												ui.Row().Style(s.Of(s.Align(s.Center), s.Gap(6))).Children(func() {
@@ -906,17 +997,35 @@ func dashboardNativeView(be *dashBackend) {
 														if !ok {
 															return ""
 														}
+														if hr.Custom {
+															return hr.Kind + " · 截止 " + dashFmtDate(hr.endTime())
+														}
 														return hr.Course + " · " + hr.Kind + " · 截止 " + dashFmtDate(hr.endTime())
 													}).Style(s.Of(s.FontSize(12), s.TextColor(s.Palette.TextMuted), s.SingleLine(true)))
 												})
 											})
-											ui.PrimaryButton("").Label("去完成").Key("hero-go").Children(func() {
-												ui.Text("去完成").Style(s.NoWrap(true))
+											heroAction := func() string {
+												hr, ok := heroOf(filtered())
+												if ok && hr.Custom && hr.URL == "" {
+													return "编辑待办"
+												}
+												return "去完成"
+											}
+											ui.PrimaryButton("").Label(func() string { return heroAction() }).Key("hero-go").Children(func() {
+												ui.Text(func() string { return heroAction() }).Style(s.NoWrap(true))
 												ui.Icon(iconArrow).Style(s.Of(s.Width(15), s.Height(15)))
 											}).OnClick(func() {
-												if hr, ok := heroOf(filtered()); ok {
-													be.OpenURL(hr.URL)
+												hr, ok := heroOf(filtered())
+												if !ok {
+													return
 												}
+												if hr.Custom && hr.URL == "" {
+													if be.OpenCustomTodo != nil {
+														be.OpenCustomTodo(hr.ID)
+													}
+													return
+												}
+												be.OpenURL(hr.URL)
 											})
 										})
 									})

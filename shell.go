@@ -34,11 +34,15 @@ const (
 type winRole int
 
 const (
-	roleNone      winRole = iota
-	roleDashboard         // 速查窗口
-	roleSettings          // 设置窗口
-	roleLogin             // 登录向导窗口
+	roleNone       winRole = iota
+	roleDashboard          // 速查窗口
+	roleSettings           // 设置窗口
+	roleLogin              // 登录向导窗口
+	roleCustomTodo         // 自定义待办窗口
 )
+
+// allWinRoles 所有需要参与窗口去重/关闭计数的角色。
+var allWinRoles = []winRole{roleDashboard, roleSettings, roleLogin, roleCustomTodo}
 
 // String 用作日志里的窗口叫法与托盘文案。
 func (r winRole) String() string {
@@ -49,6 +53,8 @@ func (r winRole) String() string {
 		return "设置"
 	case roleLogin:
 		return "登录"
+	case roleCustomTodo:
+		return "自定义待办"
 	}
 	return "未知"
 }
@@ -60,15 +66,18 @@ func (r winRole) stateKey() string {
 		return "settings"
 	case roleLogin:
 		return "login"
+	case roleCustomTodo:
+		return "custom_todo"
 	}
 	return "dashboard"
 }
 
 var (
-	winMu        sync.Mutex
-	dashboardWin *mygo.Window
-	settingsWin  *mygo.Window
-	loginWin     *mygo.Window
+	winMu         sync.Mutex
+	dashboardWin  *mygo.Window
+	settingsWin   *mygo.Window
+	loginWin      *mygo.Window
+	customTodoWin *mygo.Window
 
 	// quitting 在 App.OnBeforeQuit 里置真:此后 OnClose 不再把关闭拦成「隐藏」,
 	// 否则托盘退出会被“关闭到托盘”抵消,进程反而关不掉。
@@ -131,7 +140,7 @@ func runShell(openOnStart winRole) error {
 			openSettingsWindow()
 		case openOnStart == roleLogin:
 			openLoginWindow(false)
-		case !hasSnapshotData():
+		case !hasDashboardData():
 			// 首次运行还没有数据:直接进登录向导(不再先开速查页再被重定向)
 			openLoginWindow(false)
 		default:
@@ -154,8 +163,9 @@ func openWindow() {
 		logger.Printf(">> 速查窗口已存在,已切换到前台")
 		return
 	}
-	// 首次运行还没有快照:直接开登录向导(托盘「打开窗口」/ 设置页「返回」都走这里)
-	if !hasSnapshotData() {
+	// 首次运行还没有快照(也没有自定义待办):直接开登录向导
+	// (托盘「打开窗口」/ 设置页「返回」都走这里)
+	if !hasDashboardData() {
 		openLoginWindow(false)
 		return
 	}
@@ -250,6 +260,8 @@ func roleFieldLocked(role winRole) **mygo.Window {
 		return &settingsWin
 	case roleLogin:
 		return &loginWin
+	case roleCustomTodo:
+		return &customTodoWin
 	}
 	return nil
 }
@@ -273,7 +285,7 @@ func liveLocked(role winRole) *mygo.Window {
 
 // setRoleLocked 给窗口登记角色;一个窗口只能占一个角色,换页时把旧角色摘掉。
 func setRoleLocked(role winRole, w *mygo.Window) {
-	for _, other := range []winRole{roleDashboard, roleSettings, roleLogin} {
+	for _, other := range allWinRoles {
 		if p := roleFieldLocked(other); p != nil && *p == w {
 			*p = nil
 		}
@@ -287,7 +299,7 @@ func setRoleLocked(role winRole, w *mygo.Window) {
 func clearWindow(w *mygo.Window) {
 	winMu.Lock()
 	defer winMu.Unlock()
-	for _, role := range []winRole{roleDashboard, roleSettings, roleLogin} {
+	for _, role := range allWinRoles {
 		if p := roleFieldLocked(role); p != nil && *p == w {
 			*p = nil
 		}
@@ -368,7 +380,7 @@ func watchWindow(w *mygo.Window, role winRole) {
 func hasLiveWindows() bool {
 	winMu.Lock()
 	defer winMu.Unlock()
-	for _, role := range []winRole{roleDashboard, roleSettings, roleLogin} {
+	for _, role := range allWinRoles {
 		if liveLocked(role) != nil {
 			return true
 		}
@@ -380,6 +392,11 @@ func hasLiveWindows() bool {
 func hasSnapshotData() bool {
 	_, err := loadSnapshot()
 	return err == nil
+}
+
+// hasDashboardData 是否已有可展示的数据(课程快照或自定义待办)。
+func hasDashboardData() bool {
+	return hasSnapshotData() || len(loadCustomTodos()) > 0
 }
 
 // quitApp 统一的退出入口(托盘退出 / --quit / 关闭窗口按设置退出)。

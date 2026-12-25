@@ -60,6 +60,7 @@ type Row struct {
 	Full        string // desc_to_text 后全文(速查页详情用)
 	URL         string
 	Zy          string
+	Custom      bool // 用户自定义待办(不参与 48 小时自动忽略)
 }
 
 type CloseInfo struct {

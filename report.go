@@ -29,6 +29,7 @@ var (
 		kindExam:          "考试/测验",
 		kindQuestionnaire: "问卷",
 		kindTopic:         "话题讨论",
+		kindCustom:        "待办",
 	}
 	// 数据来源标识:速查页据此打标签并做筛选,关闭时间表据此区分平台
 	platformEclass = "乐学"
@@ -119,11 +120,8 @@ func truncate(s string, n int) string {
 // 不写入 ignored.json —— 若老师事后延长截止时间,任务会自动回到待办。
 const autoIgnoreAfter = 48 * time.Hour
 
-// buildReport 对应 python build_report:统一计算排序、分组、课程关闭时间。
-// ignored 为用户标记的忽略清单(key 见 ignoreKey):被忽略且未完成的任务
-// 单独归入 Bucket.Ignored,不进入临期/漏交分组,不触发通知。
-func buildReport(courses []Course, items []Item, submitted map[string][]interface{}, urgentDays int, ignored map[string]bool) *Report {
-	now := time.Now().In(TZ)
+// rowsFromItems 把采集到的原始任务归一后转成统一 Row。
+func rowsFromItems(courses []Course, items []Item, submitted map[string][]interface{}, ignored map[string]bool) []*Row {
 	courseByZy := map[string]Course{}
 	for _, c := range courses {
 		if c.ZyID != "" {
@@ -131,7 +129,7 @@ func buildReport(courses []Course, items []Item, submitted map[string][]interfac
 		}
 	}
 
-	rep := &Report{Now: now}
+	rows := make([]*Row, 0, len(items))
 	for _, raw := range items {
 		// 三个数据源在这里合流:时间/ID/类型/状态/链接的差异都已在
 		// normalizeItem 里抹平,下面只按规范值渲染。
@@ -163,7 +161,7 @@ func buildReport(courses []Course, items []Item, submitted map[string][]interfac
 			url = eclassURL(it.Zy, it.Kind, idString(it.ID))
 		}
 
-		rep.Rows = append(rep.Rows, &Row{
+		rows = append(rows, &Row{
 			Course:   course,
 			Kind:     kindNames[it.Kind],
 			Platform: platformOf(it.Zy),
@@ -180,6 +178,54 @@ func buildReport(courses []Course, items []Item, submitted map[string][]interfac
 			Zy:       it.Zy,
 		})
 	}
+	return rows
+}
+
+// customTodoRows 把用户自定义待办转成统一 Row(绕过平台归一,语义显式设置)。
+func customTodoRows(todos []CustomTodo, ignored map[string]bool) []*Row {
+	rows := make([]*Row, 0, len(todos))
+	for _, t := range todos {
+		end := parseEnd(t.End)
+		if end.IsZero() {
+			continue
+		}
+		status := statusUndone
+		if t.Done {
+			status = statusDone
+		}
+		notes := strings.TrimSpace(t.Desc)
+		rows = append(rows, &Row{
+			Course:   "自定义",
+			Kind:     kindNames[kindCustom],
+			Platform: platformCustom,
+			Title:    t.Title,
+			End:      end,
+			Done:     t.Done,
+			Status:   status,
+			Ignored:  ignored[customTodoKey(t.ID)],
+			ID:       t.ID,
+			Desc:     truncate(notes, 60),
+			Full:     notes,
+			URL:      t.URL,
+			Zy:       zyCustom,
+			Custom:   true,
+		})
+	}
+	return rows
+}
+
+// buildReport 对应 python build_report:统一计算排序、分组、课程关闭时间。
+// ignored 为用户标记的忽略清单(key 见 ignoreKey):被忽略且未完成的任务
+// 单独归入 Bucket.Ignored,不进入临期/漏交分组,不触发通知。
+func buildReport(courses []Course, items []Item, submitted map[string][]interface{}, urgentDays int, ignored map[string]bool) *Report {
+	return buildReportFromRows(rowsFromItems(courses, items, submitted, ignored), courses, urgentDays)
+}
+
+// buildReportFromRows 对已经合并好的统一 Row 排序、分组并计算课程关闭时间。
+// 课程抓取任务与自定义待办都走这里,保证分组/筛选/通知口径一致。
+func buildReportFromRows(rows []*Row, courses []Course, urgentDays int) *Report {
+	now := time.Now().In(TZ)
+	rep := &Report{Now: now, Rows: rows}
 	sort.SliceStable(rep.Rows, func(i, j int) bool {
 		return rep.Rows[i].End.Before(rep.Rows[j].End)
 	})
@@ -195,8 +241,9 @@ func buildReport(courses []Course, items []Item, submitted map[string][]interfac
 			rep.Bucket.Ignored = append(rep.Bucket.Ignored, r)
 			continue
 		}
-		// 已过期超过 48 小时且未完成:自动忽略,同样移出临期/漏交
-		if !r.Done && !r.NoNeed && r.End.Before(now.Add(-autoIgnoreAfter)) {
+		// 已过期超过 48 小时且未完成:自动忽略,同样移出临期/漏交。
+		// 用户自己建的待办不自动忽略:没做完的过期事项要继续提醒。
+		if !r.Custom && !r.Done && !r.NoNeed && r.End.Before(now.Add(-autoIgnoreAfter)) {
 			r.AutoIgnored = true
 			rep.Bucket.Ignored = append(rep.Bucket.Ignored, r)
 			continue
@@ -218,6 +265,10 @@ func buildReport(courses []Course, items []Item, submitted map[string][]interfac
 			rep.Bucket.Unknown = append(rep.Bucket.Unknown, r)
 		}
 	}
+	// 已完成了按截止时间倒序(最近 -> 历史),最新的在前
+	sort.SliceStable(rep.Bucket.Done, func(i, j int) bool {
+		return rep.Bucket.Done[i].End.After(rep.Bucket.Done[j].End)
+	})
 
 	for _, c := range courses {
 		c = normalizeCourse(c)
@@ -237,14 +288,21 @@ func buildReport(courses []Course, items []Item, submitted map[string][]interfac
 	return rep
 }
 
-// buildSnapshotReport 从快照生成一份报告:补齐空 submitted map 并读取忽略清单。
-// 控制台报告、后台刷新报告、速查页数据都走这一条口径。
-func buildSnapshotReport(snap *Snapshot, days int) *Report {
+// buildSnapshotReportWith 合并快照任务与自定义待办后生成报告。
+func buildSnapshotReportWith(snap *Snapshot, custom []CustomTodo, days int, ignored map[string]bool) *Report {
 	submitted := snap.SubmittedExams
 	if submitted == nil {
 		submitted = map[string][]interface{}{}
 	}
-	return buildReport(snap.Courses, snap.Items, submitted, days, loadIgnored())
+	rows := rowsFromItems(snap.Courses, snap.Items, submitted, ignored)
+	rows = append(rows, customTodoRows(custom, ignored)...)
+	return buildReportFromRows(rows, snap.Courses, days)
+}
+
+// buildSnapshotReport 从快照 + 自定义待办生成报告:补齐空 submitted map 并读取忽略清单。
+// 控制台报告、后台刷新报告、速查页数据都走这一条口径。
+func buildSnapshotReport(snap *Snapshot, days int) *Report {
+	return buildSnapshotReportWith(snap, loadCustomTodos(), days, loadIgnored())
 }
 
 // ---------------------------------------------------------------- Markdown / CSV

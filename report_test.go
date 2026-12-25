@@ -56,6 +56,33 @@ func TestBuildReportIgnored(t *testing.T) {
 	}
 }
 
+// 已完成分组按截止时间倒序(最近 -> 历史)排列。
+func TestBuildReportDoneDescending(t *testing.T) {
+	now := time.Now().In(TZ)
+	items := []Item{
+		{Zy: "zy1", Kind: "homework", ID: 301, Title: "最早完成",
+			End: now.Add(-72 * time.Hour).Format(time.RFC3339), SC: 3},
+		{Zy: "zy1", Kind: "homework", ID: 302, Title: "最近完成",
+			End: now.Add(-2 * time.Hour).Format(time.RFC3339), SC: 3},
+		{Zy: "zy1", Kind: "homework", ID: 303, Title: "中间完成",
+			End: now.Add(-24 * time.Hour).Format(time.RFC3339), SC: 3},
+	}
+	rep := buildReport([]Course{{ZyID: "zy1", Title: "数据结构"}}, items, nil, 3, nil)
+	got := []string{}
+	for _, r := range rep.Bucket.Done {
+		got = append(got, r.ID)
+	}
+	want := []string{"302", "303", "301"}
+	if len(got) != len(want) {
+		t.Fatalf("Done 组数量不符: %v", got)
+	}
+	for i := range want {
+		if got[i] != want[i] {
+			t.Fatalf("Done 组应按截止时间倒序 %v,实际 %v", want, got)
+		}
+	}
+}
+
 // 自动忽略:已过期超过 48 小时且未完成的任务移入 Ignored 组(计算得出,
 // 不落盘);48 小时内过期的仍留在 Missed;已完成/无需提交的不自动忽略。
 func TestBuildReportAutoIgnore(t *testing.T) {

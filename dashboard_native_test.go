@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -69,6 +70,11 @@ type dashIgnoreCall struct {
 	ignored bool
 }
 
+type dashCustomDoneCall struct {
+	id   string
+	done bool
+}
+
 type fakeDash struct {
 	mu sync.Mutex
 
@@ -85,6 +91,8 @@ type fakeDash struct {
 	loginFromBanner   bool
 	zhsLoginCalls     int
 	zhsLoginErr       error
+	customTodoCalls   []string
+	customDoneCalls   []dashCustomDoneCall
 
 	// 忽略操作后如何改 vm:默认把行挪到 Ignored / 挪回去
 	applyIgnore func(vm *dashVM, key string, ignored bool)
@@ -153,6 +161,17 @@ func (f *fakeDash) backend() *dashBackend {
 			f.loginCalls++
 			f.loginFromBanner = fromBanner
 			f.mu.Unlock()
+		},
+		OpenCustomTodo: func(id string) {
+			f.mu.Lock()
+			f.customTodoCalls = append(f.customTodoCalls, id)
+			f.mu.Unlock()
+		},
+		SetCustomTodoDone: func(id string, done bool) error {
+			f.mu.Lock()
+			f.customDoneCalls = append(f.customDoneCalls, dashCustomDoneCall{id, done})
+			f.mu.Unlock()
+			return nil
 		},
 	}
 }
@@ -598,6 +617,170 @@ func TestDashFmt(t *testing.T) {
 	if got := dashFmtLive(-time.Second); got != "已过期" {
 		t.Errorf("dashFmtLive = %q", got)
 	}
+}
+
+func TestDashNativeCustomTodoEntryAndEdit(t *testing.T) {
+	f := newFakeDash()
+	f.mu.Lock()
+	custom := dashRow{
+		Key: "custom#ct_1", ID: "ct_1", Title: "自定义事项",
+		Platform: platformCustom, Kind: "待办", Course: "自定义",
+		End: dashTestNow.Add(3 * time.Hour).Format(time.RFC3339), Custom: true,
+	}
+	f.vm.Urgent = append([]dashRow{custom}, f.vm.Urgent...)
+	f.vm.ItemCnt++
+	f.mu.Unlock()
+	tt := newDashTester(t, f)
+
+	if !tt.HasText("自定义事项") || !tt.HasText("自定义 1") {
+		t.Errorf("速查页应展示自定义待办与来源筛选;texts=%v", tt.Texts())
+	}
+	if tt.HasText("自定义 · 待办") {
+		t.Errorf("来源标签已是自定义,副标题不应重复;texts=%v", tt.Texts())
+	}
+	mustClick(t, tt, "新建待办")
+	waitForDash(t, tt, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.customTodoCalls) == 1 && f.customTodoCalls[0] == ""
+	})
+	mustClick(t, tt, "编辑待办")
+	waitForDash(t, tt, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.customTodoCalls) == 2 && f.customTodoCalls[1] == "ct_1"
+	})
+}
+
+func TestDashNativeCustomTodoHero(t *testing.T) {
+	f := newFakeDash()
+	f.mu.Lock()
+	f.vm = dashVM{
+		OK: true,
+		Urgent: []dashRow{{
+			Key: "custom#ct_1", ID: "ct_1", Title: "自定义事项",
+			Platform: platformCustom, Kind: "待办", Course: "自定义",
+			End: dashTestNow.Add(time.Hour).Format(time.RFC3339), Custom: true,
+		}},
+		ItemCnt: 1,
+	}
+	f.mu.Unlock()
+	tt := newDashTester(t, f)
+
+	if tt.HasText("自定义 · 待办") {
+		t.Errorf("来源标签已是自定义,hero 副标题不应重复;texts=%v", tt.Texts())
+	}
+	if !tt.HasText("待办 · 截止 12-18 13:00") {
+		t.Errorf("自定义 hero 副标题不符;texts=%v", tt.Texts())
+	}
+	// hero 区域(分组卡片之前)里的「编辑待办」只应出现一次;
+	// 分组行里的编辑图标也会带同名无障碍标签,不计入 hero 检查。
+	n := 0
+	for _, s := range tt.Texts() {
+		if strings.HasPrefix(s, "3 天内截止") {
+			break
+		}
+		if s == "编辑待办" {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Errorf("hero「编辑待办」只应显示一次,实际出现 %d 次;texts=%v", n, tt.Texts())
+	}
+	// 两个同名标签(hero 按钮 / 行内编辑图标)都在时点击可能歧义,这里直接验证回调可从行内图标触发
+	mustClick(t, tt, "编辑待办")
+	waitForDash(t, tt, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.customTodoCalls) == 1 && f.customTodoCalls[0] == "ct_1"
+	})
+}
+
+func TestDashNativeCustomTodoActionsOrder(t *testing.T) {
+	f := newFakeDash()
+	f.mu.Lock()
+	f.vm = dashVM{
+		OK: true,
+		Urgent: []dashRow{{
+			Key: "custom#ct_1", ID: "ct_1", Title: "自定义事项",
+			Platform: platformCustom, Kind: "待办", Course: "自定义",
+			End: dashTestNow.Add(time.Hour).Format(time.RFC3339), Custom: true,
+			DescMD: "备注",
+		}},
+		ItemCnt: 1,
+	}
+	f.mu.Unlock()
+	tt := newDashTester(t, f)
+
+	texts := tt.Texts()
+	idx := func(want string) int {
+		for i, s := range texts {
+			if s == want {
+				return i
+			}
+		}
+		return -1
+	}
+	// hero 按钮也可能叫「编辑待办」,所以从行内的「任务说明」之后开始找
+	expand := idx("任务说明")
+	if expand < 0 {
+		t.Fatalf("自定义行应显示展开按钮;texts=%v", texts)
+	}
+	edit, done := -1, -1
+	for i := expand + 1; i < len(texts); i++ {
+		if edit < 0 && texts[i] == "编辑待办" {
+			edit = i
+		}
+		if edit >= 0 && texts[i] == "完成" {
+			done = i
+			break
+		}
+	}
+	if edit < 0 || done < 0 {
+		t.Fatalf("自定义行应显示 展开/编辑/完成;texts=%v", texts)
+	}
+	if !(expand < edit && edit < done) {
+		t.Errorf("自定义行图标顺序应为 展开 → 编辑 → 完成;texts=%v", texts)
+	}
+	if tt.HasText("忽略此任务") {
+		t.Errorf("自定义行不应再显示忽略按钮;texts=%v", texts)
+	}
+	if tt.HasText("在新标签页打开任务") {
+		t.Errorf("自定义行不应显示外部打开图标;texts=%v", texts)
+	}
+
+	mustClick(t, tt, "完成")
+	waitForDash(t, tt, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.customDoneCalls) == 1 && f.customDoneCalls[0] == (dashCustomDoneCall{"ct_1", true})
+	})
+}
+
+func TestDashNativeCustomTodoDoneRestore(t *testing.T) {
+	f := newFakeDash()
+	f.mu.Lock()
+	f.vm = dashVM{
+		OK: true,
+		Done: []dashRow{{
+			Key: "custom#ct_1", ID: "ct_1", Title: "已完成的待办",
+			Platform: platformCustom, Kind: "待办", Course: "自定义",
+			End: dashTestNow.Add(-time.Hour).Format(time.RFC3339), Custom: true, Done: true,
+		}},
+		ItemCnt: 1,
+	}
+	f.mu.Unlock()
+	tt := newDashTester(t, f)
+
+	if !tt.HasText("恢复未完成") {
+		t.Fatalf("已完成的自定义待办应提供恢复按钮;texts=%v", tt.Texts())
+	}
+	mustClick(t, tt, "恢复未完成")
+	waitForDash(t, tt, func() bool {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return len(f.customDoneCalls) == 1 && f.customDoneCalls[0] == (dashCustomDoneCall{"ct_1", false})
+	})
 }
 
 // 像素回归:标题配色/间距/布局这类"看着才出来"的退步,靠文本断言抓不到。

@@ -2,7 +2,7 @@
 
 ## 程序功能(一句话)
 
-北理工乐学(zy-cdc)+ 智慧树(共享课、智慧课程)的 DDL 监控:单文件 Go exe 抓取本人课程作业/考试/话题讨论截止日期,本地服务 + 托盘 + 速查窗口,可选每日 9:00 通知。程序名与 exe 名沿用旧称「延河课堂 DDL」(`appTitle`),延河课堂(aita.yanhekt.cn)已不再是数据源。详细说明见 [README.md](README.md),平台接口细节见 [docs/zhihuishu-api.md](docs/zhihuishu-api.md) 与 [docs/zy-cdc-api.md](docs/zy-cdc-api.md)(乐学 zy-cdc 端点与新旧前端路由)。
+北理工乐学(zy-cdc)+ 智慧树(共享课、智慧课程)的 DDL 监控:单文件 Go exe 抓取本人课程作业/考试/话题讨论截止日期,并支持独立存储的用户自定义待办;本地服务 + 托盘 + 速查窗口,可选每日 9:00 通知。程序名与 exe 名沿用旧称「延河课堂 DDL」(`appTitle`),延河课堂(aita.yanhekt.cn)已不再是数据源。详细说明见 [README.md](README.md),平台接口细节见 [docs/zhihuishu-api.md](docs/zhihuishu-api.md) 与 [docs/zy-cdc-api.md](docs/zy-cdc-api.md)(乐学 zy-cdc 端点与新旧前端路由)。
 
 ## 项目结构与调试
 
@@ -16,11 +16,13 @@ yanhektddl-mon/
 ├─ zhihuishu_share.go    # 智慧树共享课:recruitId 编码、Go 侧 HTTP、网关预热
 ├─ normalize.go          # 数据归一:三路来源的 end/id/kind/status/url 抹平成同一套
 ├─ report.go / types.go  # 数据模型、临期分组规则、Markdown/CSV 报告
+├─ custom_todos.go       # 用户自定义待办:custom_todos.json 存储/校验/CRUD
+├─ custom_todo_native.go # 自定义待办管理窗口(原生 UI)
 ├─ refresh.go            # 全量刷新状态机(startRefresh/refreshRunning/loginRequired)
-├─ shell.go / tray.go    # 桌面外壳:窗口/托盘/单实例/关闭行为(mygo)
+├─ shell.go / tray.go    # 桌面外壳:四个窗口角色/托盘/单实例/关闭行为(mygo)
 ├─ settings_native.go    # 设置窗口(原生 UI,mygo/ui)
 ├─ login_native.go       # 登录向导窗口(原生 UI)
-├─ dashboard_native.go   # 速查窗口(原生 UI)
+├─ dashboard_native.go   # 速查窗口(原生 UI,含自定义待办统一展示与入口)
 ├─ icons_native.go       # 内联 SVG 图标(ui.Icon/ui.Image)
 ├─ htmlmd.go             # 作业要求 HTML → Markdown(给 ui/markdown 渲染)
 ├─ automation_e2e.go     # 仅 -tags e2e 构建时链接 mygo automation 插件
