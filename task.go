@@ -3,7 +3,6 @@ package main
 import (
 	"fmt"
 	"os"
-	"os/exec"
 )
 
 // installTask 按当前设置注册每日巡检计划任务(schtasks,仅当前用户,无需管理员)
@@ -21,7 +20,7 @@ func installTaskAt(hhmm string) error {
 		return err
 	}
 	tr := fmt.Sprintf(`"%s" --fetch --days 3 --notify`, exe)
-	out, err := exec.Command("schtasks", "/Create", "/F",
+	out, err := hiddenCmd("schtasks", "/Create", "/F",
 		"/SC", "DAILY", "/ST", hhmm,
 		"/TN", taskName, "/TR", tr).CombinedOutput()
 	if err != nil {
@@ -32,7 +31,7 @@ func installTaskAt(hhmm string) error {
 
 // taskExists 检查巡检计划任务是否已注册
 func taskExists() bool {
-	return exec.Command("schtasks", "/Query", "/TN", taskName).Run() == nil
+	return hiddenCmd("schtasks", "/Query", "/TN", taskName).Run() == nil
 }
 
 // uninstallTask 删除计划任务(任务本来就不存在时视为成功,保证卸载/清理可重复执行)
@@ -40,7 +39,7 @@ func uninstallTask() error {
 	if !taskExists() {
 		return nil
 	}
-	out, err := exec.Command("schtasks", "/Delete", "/F", "/TN", taskName).CombinedOutput()
+	out, err := hiddenCmd("schtasks", "/Delete", "/F", "/TN", taskName).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("schtasks 失败:%v:%s", err, string(out))
 	}

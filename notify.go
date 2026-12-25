@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"os/exec"
 	"strings"
 )
 
@@ -17,7 +16,7 @@ func notify(title, msg string) {
 			"[System.Windows.Forms.ToolTipIcon]::Warning);", title, msg),
 		"Start-Sleep -Seconds 16; $n.Dispose()",
 	}, "")
-	cmd := exec.Command("powershell", "-NoProfile", "-Command", ps)
+	cmd := hiddenCmd("powershell", "-NoProfile", "-Command", ps)
 	if err := cmd.Start(); err != nil {
 		return
 	}

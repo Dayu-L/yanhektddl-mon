@@ -42,9 +42,25 @@ func msgBox(text, caption string) {
 	procMsgBox.Call(0, uintptr(unsafe.Pointer(t)), uintptr(unsafe.Pointer(c)), 0x30)
 }
 
+// createNoWindow 是 Win32 的 CREATE_NO_WINDOW(0x08000000):
+// 从无控制台的父进程启动控制台程序(powershell/schtasks)时,只设 HideWindow
+// 仍可能先分配控制台再隐藏,表现为终端黑窗闪一下;带上该标志才完全不创建控制台。
+const createNoWindow = 0x08000000
+
 // hiddenWindow 令子进程不弹控制台窗口(无论本进程是否已 FreeConsole)
 func hiddenWindow(cmd *exec.Cmd) {
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: createNoWindow,
+	}
+}
+
+// hiddenCmd 创建隐藏控制台窗口的子进程命令。
+// 所有会启动 powershell/schtasks 等控制台程序的路径都走这里,避免终端黑窗闪现。
+func hiddenCmd(name string, args ...string) *exec.Cmd {
+	cmd := exec.Command(name, args...)
+	hiddenWindow(cmd)
+	return cmd
 }
 
 // killStaleBrowsers 清理上次异常退出后残留的抓取浏览器(占着 profile 锁会导致启动失败)。
@@ -56,9 +72,8 @@ func killStaleBrowsers() {
 	const ps = `Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe'" |` +
 		` Where-Object { $_.CommandLine -and $_.CommandLine.Contains($env:YANHEKT_PROFILE) } |` +
 		` ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
-	cmd := exec.Command("powershell", "-NoProfile", "-Command", ps)
+	cmd := hiddenCmd("powershell", "-NoProfile", "-Command", ps)
 	cmd.Env = append(os.Environ(), "YANHEKT_PROFILE="+profileDir)
-	hiddenWindow(cmd)
 	_ = cmd.Run() // 查不到就是空操作;PowerShell 不可用也不阻塞抓取
 }
 

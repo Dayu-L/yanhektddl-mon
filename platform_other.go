@@ -19,6 +19,8 @@ func killStaleBrowsers() {}
 
 func hiddenWindow(cmd *exec.Cmd) {}
 
+func hiddenCmd(name string, args ...string) *exec.Cmd { return exec.Command(name, args...) }
+
 // 非 Windows 平台无需处理(Win32 DPI API 仅 Windows 有);
 // mygo 各平台后端自己做 DPI/HiDPI 处理。
 func enableHiDPI() {}
