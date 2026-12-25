@@ -125,9 +125,7 @@ func realLoginBackend(fromBanner bool) *loginBackend {
 		OpenDashboard: func() {
 			openWindow()
 			// 速查窗口若已开着:让它重读快照,新抓到的数据立刻出现
-			if nativeDashReload != nil {
-				nativeDashReload()
-			}
+			reloadDashboard()
 		},
 	}
 }

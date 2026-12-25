@@ -806,6 +806,9 @@ func saveCollected(res *collectResult) (*Snapshot, error) {
 	if err := saveSnapshot(snap); err != nil {
 		return nil, err
 	}
+	// 新快照落盘后通知已打开的速查窗口自动刷新一次待办事项表
+	// (登录成功、手动刷新、定时巡检都会走到这里)。
+	reloadDashboard()
 	// 顺带记下两路会话的最近结论:设置页显示登录状态时不必再跑一遍浏览器。
 	// 走到这里乐学必然通了(全量扫描成功),可选数据源按本次是否取到记。
 	recordSource(sourceEclass, true, "")

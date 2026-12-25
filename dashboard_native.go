@@ -14,6 +14,7 @@ package main
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/egoist/mygo"
@@ -294,8 +295,29 @@ type dashBackend struct {
 	AutoCheckText func() string
 }
 
-// nativeDashReload 原生速查窗口的"重新读快照"入口(登录成功后由登录窗口调用)。
-var nativeDashReload func()
+// nativeDashReload 原生速查窗口的"重新读快照"入口:登录成功/刷新落盘新快照后
+// 由后台 goroutine 调用,让已打开的速查窗口自动刷新待办事项表一次。
+var (
+	nativeDashMu     sync.RWMutex
+	nativeDashReload func()
+)
+
+func setNativeDashReload(fn func()) {
+	nativeDashMu.Lock()
+	nativeDashReload = fn
+	nativeDashMu.Unlock()
+}
+
+// reloadDashboard 通知已打开的速查窗口重读快照(没有窗口时什么也不做)。
+// 写入来自登录/刷新 goroutine,读取在 UI 侧注册,用锁隔开避免数据竞争。
+func reloadDashboard() {
+	nativeDashMu.RLock()
+	fn := nativeDashReload
+	nativeDashMu.RUnlock()
+	if fn != nil {
+		fn()
+	}
+}
 
 func toDashRows(rs []*Row) []dashRow {
 	js := jrows(rs)
@@ -473,8 +495,8 @@ func dashboardNativeView(be *dashBackend) {
 		}
 		data.Set(vm)
 	}
-	nativeDashReload = func() { applyData(be.Load()) }
-	ui.OnCleanup(func() { nativeDashReload = nil })
+	setNativeDashReload(func() { applyData(be.Load()) })
+	ui.OnCleanup(func() { setNativeDashReload(nil) })
 
 	filtered := func() dashVM { return dashFilter(data.Get(), plat.Get(), kinds.Get()) }
 	filterActive := func() bool { return plat.Get() != "all" || len(kinds.Get()) > 0 }

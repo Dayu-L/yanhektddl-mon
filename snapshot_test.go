@@ -72,3 +72,37 @@ func TestSaveCollectedOverwritesSnapshot(t *testing.T) {
 		t.Fatalf("已提交考试应随快照保存,实际 %+v", snap.SubmittedExams)
 	}
 }
+
+// 新快照落盘后应通知速查窗口重读一次(登录成功/刷新共用这条出口),
+// 这样已打开的待办事项表会自动刷新,不必手动再点按钮。
+func TestSaveCollectedReloadsDashboardOnce(t *testing.T) {
+	oldBase, oldData, oldProfile := base, dataJSON, profileDir
+	dir := t.TempDir()
+	base = dir
+	dataJSON = filepath.Join(dir, "ddl_data.json")
+	profileDir = filepath.Join(dir, "browser_profile")
+	loginStatusMu.Lock()
+	loginStatusData = nil
+	loginStatusMu.Unlock()
+	t.Cleanup(func() {
+		base, dataJSON, profileDir = oldBase, oldData, oldProfile
+		loginStatusMu.Lock()
+		loginStatusData = nil
+		loginStatusMu.Unlock()
+	})
+
+	reloads := 0
+	setNativeDashReload(func() { reloads++ })
+	t.Cleanup(func() { setNativeDashReload(nil) })
+
+	if _, err := saveCollected(&collectResult{}); err != nil {
+		t.Fatalf("saveCollected 失败:%v", err)
+	}
+	if reloads != 1 {
+		t.Fatalf("落盘新快照后应通知速查窗口刷新一次,实际 %d 次", reloads)
+	}
+
+	// 没有速查窗口时通知应为空操作,不 panic
+	setNativeDashReload(nil)
+	reloadDashboard()
+}
