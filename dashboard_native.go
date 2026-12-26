@@ -255,7 +255,8 @@ func setNativeDashReload(fn func()) {
 }
 
 // reloadDashboard 通知已打开的速查窗口重读快照(没有窗口时什么也不做)。
-// 写入来自登录/刷新 goroutine,读取在 UI 侧注册,用锁隔开避免数据竞争。
+// 写入来自登录/刷新 goroutine,读取在 UI 侧注册;真正的信号更新会由窗口
+// 注册的回调投递到 UI 线程(ctx.Post),不能在后台 goroutine 直接改响应式状态。
 func reloadDashboard() {
 	nativeDashMu.RLock()
 	fn := nativeDashReload
@@ -467,7 +468,13 @@ func dashboardNativeView(be *dashBackend) {
 		loginReq.Set(be.LoginRequired())
 		zhsReq.Set(zhsIssue())
 	}
-	setNativeDashReload(func() { applyData(be.Load()) })
+	// 刷新/登录在后台 goroutine 里落盘后调用 reloadDashboard:读盘可以留在后台,
+	// 但改信号必须在 UI 线程执行(mygo 的响应式标记表不是线程安全的,
+	// 从后台直接 Set 会和定时器/渲染线程并发写 map,触发 fatal error: concurrent map writes)。
+	setNativeDashReload(func() {
+		vm := be.Load()
+		ctx.Post(func() { applyData(vm) })
+	})
 	ui.OnCleanup(func() { setNativeDashReload(nil) })
 
 	filtered := func() dashVM { return dashFilter(data.Get(), plat.Get(), kinds.Get()) }

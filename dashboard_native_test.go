@@ -516,6 +516,36 @@ func TestDashNativeZhsLoginErrorShown(t *testing.T) {
 	})
 }
 
+// 后台刷新/登录成功后 reloadDashboard 会从非 UI goroutine 调进来:
+// 信号更新必须经 ctx.Post 投递到 UI 线程,否则与定时器/渲染并发写响应式 map
+// 会直接 fatal error: concurrent map writes(智慧树登录后刷新完成即闪退)。
+func TestDashNativeReloadFromBackgroundGoroutine(t *testing.T) {
+	f := newFakeDash()
+	tt := newDashTester(t, f)
+
+	f.mu.Lock()
+	f.vm.Urgent = append([]dashRow{{
+		Key: "new#1", ID: "1", Title: "后台刷新新任务", Platform: "乐学", Kind: "作业",
+		Course: "数据结构", End: dashTestNow.Add(time.Hour).Format(time.RFC3339),
+	}}, f.vm.Urgent...)
+	f.vm.ItemCnt = len(dashAllRows(f.vm))
+	f.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 30; i++ {
+			reloadDashboard()
+		}
+		close(done)
+	}()
+	// 主线程一边渲染帧一边接收后台投递的重载,模拟定时器/点击与刷新并发
+	for i := 0; i < 30; i++ {
+		tt.Frame()
+	}
+	<-done
+	waitForDash(t, tt, func() bool { return tt.HasText("后台刷新新任务") })
+}
+
 func TestDashNativeOpenURLAndHeroGo(t *testing.T) {
 	f := newFakeDash()
 	tt := newDashTester(t, f)
